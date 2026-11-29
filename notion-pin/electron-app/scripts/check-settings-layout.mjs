@@ -69,7 +69,7 @@ export async function checkSettingsLayout({ renderer, main, waitFor, directory }
             '.settings-panel',
             '.settings-tabs .animated-tabs',
             '.settings-tabs .animated-tabs > [aria-selected="true"]',
-            '.settings-tabs .animated-tabs > [aria-hidden="true"]'
+            '.settings-tabs .animated-tabs [data-tab-highlight]'
           ]
         })
         const result = await renderer.evaluate(`(() => {
@@ -77,7 +77,7 @@ export async function checkSettingsLayout({ renderer, main, waitFor, directory }
           const scroll=panel.querySelector('.settings-scroll, .settings-body');
           const rail=panel.querySelector('.settings-tabs > div');
           const active=rail.querySelector('button[aria-selected="true"]').getBoundingClientRect();
-          const highlight=rail.firstElementChild.getBoundingClientRect();
+          const highlight=rail.querySelector('[data-tab-highlight]').getBoundingClientRect();
           const actions=[...panel.querySelectorAll('.settings-actions button')];
           const inside=(box, outer)=>box.left>=outer.left-1 && box.right<=outer.right+1 && box.top>=outer.top-1 && box.bottom<=outer.bottom+1;
           const clippedControls=[...rail.querySelectorAll('button'),...actions].filter(el=>{

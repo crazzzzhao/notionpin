@@ -43,6 +43,37 @@ describe('renderer window collapse intent', () => {
     expect(controller.getSnapshot()).toBe(true)
   })
 
+  it('lets content fade before an animated native collapse, but expands immediately', async () => {
+    vi.useFakeTimers()
+    try {
+      const api = {
+        setCollapsed: vi.fn(async (collapsed: boolean) => collapsed),
+        getWindowState: vi.fn(async () => ({ isCollapsed: false }))
+      }
+      const controller = createWindowCollapse(api, () => true, vi.fn(), 90)
+      const collapse = controller.toggle()
+      expect(controller.getPhase()).toBe('collapsing')
+      await vi.advanceTimersByTimeAsync(89)
+      expect(api.setCollapsed).not.toHaveBeenCalled()
+      await vi.advanceTimersByTimeAsync(1)
+      await collapse
+      expect(api.setCollapsed).toHaveBeenCalledWith(true, { animate: true })
+      const expand = controller.toggle()
+      expect(api.setCollapsed).toHaveBeenLastCalledWith(false, { animate: true })
+      await expand
+      // A reversal during the fade never touches the native window.
+      api.setCollapsed.mockClear()
+      const fade = controller.toggle()
+      controller.toggle()
+      await vi.advanceTimersByTimeAsync(90)
+      await fade
+      expect(api.setCollapsed).not.toHaveBeenCalled()
+      expect(controller.getPhase()).toBe('expanded')
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('retains the latest intent while serializing a rapid reversal', async () => {
     const { controller, api } = setup()
     const first = deferred<boolean>()
@@ -73,9 +104,31 @@ describe('renderer window collapse intent', () => {
   it('never briefly returns to visible after a successful collapse', async () => {
     const { controller } = setup()
     const states: boolean[] = []
-    controller.subscribe(() => states.push(controller.getSnapshot()))
+    const phases: string[] = []
+    controller.subscribe(() => {
+      states.push(controller.getSnapshot())
+      phases.push(controller.getPhase())
+    })
     await controller.toggle()
-    expect(states).toEqual([true])
+    expect(states.every(Boolean)).toBe(true)
+    // The native completion moves the phase on, so the circle can fade in.
+    expect(phases).toEqual(['collapsing', 'collapsed'])
+  })
+
+  it('reports the transition phases in both directions', async () => {
+    const { controller, api } = setup()
+    const pending = deferred<boolean>()
+    api.setCollapsed.mockImplementationOnce(() => pending.promise)
+    expect(controller.getPhase()).toBe('expanded')
+    const collapse = controller.toggle()
+    expect(controller.getPhase()).toBe('collapsing')
+    pending.resolve(true)
+    await collapse
+    expect(controller.getPhase()).toBe('collapsed')
+    const expand = controller.toggle()
+    expect(controller.getPhase()).toBe('expanding')
+    await expand
+    expect(controller.getPhase()).toBe('expanded')
   })
 
   it('disables native animation when reduced motion is requested', async () => {

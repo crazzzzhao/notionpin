@@ -4,8 +4,11 @@ import type { Mock } from 'vitest'
 import type { WindowBounds } from '../shared/windowState'
 import {
   COLLAPSED_HEIGHT,
+  COLLAPSED_SIZE,
   DEFAULT_EXPANDED_HEIGHT,
+  DEFAULT_EXPANDED_WIDTH,
   normalizeExpandedHeight,
+  normalizeExpandedWidth,
   WindowStateController,
   WINDOW_SAVE_DELAY_MS
 } from './windowState'
@@ -63,11 +66,12 @@ describe('native collapse and geometry persistence', () => {
   it('starts resizing immediately and only saves the completed frame', async () => {
     const { window, controller, persist, resize } = setup()
     const completion = controller.setCollapsed(true, true)
+    // The circle shares the expanded window's top-right corner (100 + 440 = 480 + 60).
     expect(window.setBounds).toHaveBeenCalledWith(
-      { x: 100, y: 80, width: 440, height: COLLAPSED_HEIGHT },
+      { x: 480, y: 80, width: COLLAPSED_SIZE, height: COLLAPSED_HEIGHT },
       true
     )
-    for (const height of [600, 450, 300, 160, 52]) {
+    for (const height of [600, 450, 300, 160, COLLAPSED_HEIGHT]) {
       resize(height)
       vi.advanceTimersByTime(40)
     }
@@ -79,9 +83,91 @@ describe('native collapse and geometry persistence', () => {
     expect(persist).toHaveBeenCalledTimes(1)
     expect(persist).toHaveBeenLastCalledWith({
       isCollapsed: true,
-      windowBounds: { x: 100, y: 80, width: 440, height: 52 },
-      expandedHeight: 640
+      windowBounds: { x: 480, y: 80, width: 60, height: 60 },
+      expandedHeight: 640,
+      expandedWidth: 440
     })
+  })
+
+  it('grows back from the circle to the remembered width and height', async () => {
+    const { window, controller } = setup(false, 610)
+    await controller.setCollapsed(true, false)
+    expect(window.getBounds()).toEqual({ x: 480, y: 80, width: 60, height: 60 })
+    await controller.setCollapsed(false, false)
+    // Same top-right corner, so the window unfolds from the circle.
+    expect(window.getBounds()).toEqual({ x: 100, y: 80, width: 440, height: 610 })
+    expect(controller.getState().expandedSize).toEqual({ width: 440, height: 610 })
+  })
+
+  it('runs transition hooks around the native frame change and keeps the window on screen', async () => {
+    const events = new EventEmitter()
+    let bounds = { x: 0, y: 80, width: COLLAPSED_SIZE, height: COLLAPSED_SIZE }
+    const calls: string[] = []
+    const window = Object.assign(events, {
+      isDestroyed: () => false,
+      getBounds: () => ({ ...bounds }),
+      setBounds: vi.fn((next: WindowBounds) => {
+        calls.push(`setBounds:${next.x}`)
+        bounds = { ...next }
+      })
+    })
+    const controller = new WindowStateController(
+      window as unknown as ConstructorParameters<typeof WindowStateController>[0],
+      { isCollapsed: true, expandedHeight: 500, expandedWidth: 420 },
+      vi.fn(),
+      {
+        onTransitionStart: (collapsed) => calls.push(`start:${collapsed}`),
+        onTransitionEnd: (collapsed) => calls.push(`end:${collapsed}`),
+        fitToScreen: (next) => ({ ...next, x: Math.max(next.x, 0) })
+      }
+    )
+    await controller.setCollapsed(false, false)
+    // Growing left from x=0 would leave the screen; the fit keeps x at 0.
+    expect(calls).toEqual(['start:false', 'setBounds:0', 'end:false'])
+    expect(bounds).toEqual({ x: 0, y: 80, width: 420, height: 500 })
+  })
+
+  it('lets a native animator drive the frame and falls back to setBounds otherwise', async () => {
+    const events = new EventEmitter()
+    let bounds = { x: 100, y: 80, width: 440, height: 640 }
+    const window = Object.assign(events, {
+      isDestroyed: () => false,
+      getBounds: () => ({ ...bounds }),
+      setBounds: vi.fn((next: WindowBounds) => {
+        bounds = { ...next }
+      })
+    })
+    let handled = true
+    const animateTo = vi.fn((next: WindowBounds) => {
+      if (handled) bounds = { ...next }
+      return handled
+    })
+    const controller = new WindowStateController(
+      window as unknown as ConstructorParameters<typeof WindowStateController>[0],
+      { isCollapsed: false, expandedHeight: 640 },
+      vi.fn(),
+      { animateTo }
+    )
+    const collapse = controller.setCollapsed(true, true)
+    expect(animateTo).toHaveBeenCalledWith({ x: 480, y: 80, width: 60, height: 60 })
+    expect(window.setBounds).not.toHaveBeenCalled()
+    events.emit('resized')
+    await collapse
+    handled = false
+    const expand = controller.setCollapsed(false, true)
+    expect(window.setBounds).toHaveBeenCalledWith({ x: 100, y: 80, width: 440, height: 640 }, true)
+    events.emit('resized')
+    await expand
+    // Reduced motion never asks the animator.
+    animateTo.mockClear()
+    await controller.setCollapsed(true, false)
+    expect(animateTo).not.toHaveBeenCalled()
+  })
+
+  it('normalizes invalid expanded widths to the minimum window width', () => {
+    expect(normalizeExpandedWidth(undefined)).toBe(DEFAULT_EXPANDED_WIDTH)
+    expect(normalizeExpandedWidth(52)).toBe(DEFAULT_EXPANDED_WIDTH)
+    expect(normalizeExpandedWidth(512.4)).toBe(512)
   })
 
   it('restores the actual expanded height instead of the default 420px', async () => {

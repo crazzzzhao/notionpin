@@ -4,11 +4,14 @@ import { join } from 'path'
 import { pathToFileURL } from 'node:url'
 import { optimizer, is } from '@electron-toolkit/utils'
 import { prepareLocalConfig } from './configMigration'
+import { createWindowShape, loadWindowShape, type WindowShape } from './windowShape'
 import { parseCollapseRequest } from '../shared/windowState'
 import {
-  COLLAPSED_HEIGHT,
+  COLLAPSED_SIZE,
+  collapsedBounds,
   DEFAULT_EXPANDED_HEIGHT,
   normalizeExpandedHeight,
+  normalizeExpandedWidth,
   WindowStateController
 } from './windowState'
 import {
@@ -36,6 +39,11 @@ import {
 const WINDOW_WIDTH = 400
 const WINDOW_MIN_WIDTH = 400
 const WINDOW_MIN_HEIGHT = 52
+// Collapse/expand frame animation; under 300ms per the motion guidelines.
+const WINDOW_FRAME_ANIMATION_MS = 280
+// The expanded window's vibrancy; the collapsed face fades it out and draws clear glass.
+const EXPANDED_MATERIAL = 'sidebar'
+const COLLAPSED_MATERIAL = 'none'
 
 const APPLICATION_NAME = 'Nopin'
 const LEGACY_SAFE_STORAGE_NAME = 'electron-app'
@@ -72,6 +80,7 @@ interface StoreSchema {
   windowBounds: { x: number; y: number; width: number; height: number } | null
   isCollapsed: boolean
   expandedHeight: number
+  expandedWidth?: number
   // Settings - token 加密存储
   encryptedToken: string | null
   databaseId: string | null
@@ -241,6 +250,9 @@ function getDefaultPosition(): { x: number; y: number } {
   }
 }
 
+// Native window outline, morph and Liquid Glass; null without the macOS addon.
+let windowShape: WindowShape | null = null
+
 function createWindow(): void {
   const isCollapsed = store.get('isCollapsed')
   const savedBounds = store.get('windowBounds')
@@ -249,30 +261,48 @@ function createWindow(): void {
   const expandedHeight = normalizeExpandedHeight(
     isCollapsed ? store.get('expandedHeight') : (savedBounds?.height ?? store.get('expandedHeight'))
   )
-  const windowHeight = isCollapsed ? COLLAPSED_HEIGHT : expandedHeight
-
-  // Create the browser window - 默认 400px 宽，可左右拖拽，最小 400px
-  // macOS owns the one outer clip, vibrancy surface, and window shadow.
-  mainWindow = new BrowserWindow({
-    width: savedBounds?.width ?? WINDOW_WIDTH,
-    height: windowHeight,
-    minWidth: WINDOW_MIN_WIDTH,
-    minHeight: WINDOW_MIN_HEIGHT,
+  const expandedWidth = normalizeExpandedWidth(
+    isCollapsed ? store.get('expandedWidth') : (savedBounds?.width ?? store.get('expandedWidth'))
+  )
+  const expandedFrame = {
     x: savedBounds?.x ?? defaultPos.x,
     y: savedBounds?.y ?? defaultPos.y,
+    width: savedBounds?.width ?? WINDOW_WIDTH,
+    height: expandedHeight
+  }
+  // Older versions saved the collapsed window as a full-width bar; reopen it as the circle
+  // that shares that bar's top-right corner.
+  const initialFrame =
+    isCollapsed && savedBounds && savedBounds.width === COLLAPSED_SIZE
+      ? savedBounds
+      : isCollapsed
+        ? collapsedBounds(expandedFrame)
+        : expandedFrame
+
+  // Create the browser window - 默认 400px 宽，可左右拖拽，最小 400px；收起后是 52px 的圆
+  // macOS owns the vibrancy surface and window shadow. With the squircle addon the native
+  // vibrancy mask defines the outline; without it, Electron's rounded corners remain.
+  const windowShapeAddon = loadWindowShape()
+  const window = new BrowserWindow({
+    ...initialFrame,
+    minWidth: isCollapsed ? COLLAPSED_SIZE : WINDOW_MIN_WIDTH,
+    minHeight: WINDOW_MIN_HEIGHT,
     show: false,
     frame: false, // 无边框窗口
     transparent: true, // 透明背景
     alwaysOnTop: true, // 置顶
-    resizable: true, // 允许左右、上下拖拽调整大小
+    resizable: !isCollapsed, // 展开时可拖拽调整大小；收起的圆不可调整
     skipTaskbar: false,
     autoHideMenuBar: true,
-    hasShadow: true, // 保留阴影
+    // 展开时保留系统阴影；收起的脸不要阴影——macOS 阴影紧贴轮廓有一圈 1px 深色边，
+    // 会在玻璃外圈外面再画出一圈"黑色描边"（Liquid Glass 的投影只有 2% 黑，可省略）
+    hasShadow: !(isCollapsed && windowShapeAddon),
     backgroundColor: '#00000000', // 完全透明背景
     // macOS 系统级模糊 + 圆角支持
     vibrancy: 'sidebar', // sidebar 提供强模糊且兼容性好
     visualEffectState: 'active',
-    roundedCorners: true, // Electron 22+ 支持圆角
+    // 系统圆角会叠加自己的裁切和描边；使用 squircle 遮罩时关闭
+    roundedCorners: !windowShapeAddon,
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       sandbox: true,
@@ -280,26 +310,81 @@ function createWindow(): void {
       nodeIntegration: false // 安全：禁用 node 集成
     }
   })
+  mainWindow = window
 
-  configureWindowSecurity(mainWindow)
+  configureWindowSecurity(window)
+  windowShape = windowShapeAddon
+    ? createWindowShape(window, windowShapeAddon, isCollapsed ? 'circle' : 'squircle')
+    : null
+  if (isCollapsed) {
+    windowShape?.setMaterial(COLLAPSED_MATERIAL)
+    windowShape?.setFaceGlass(true)
+  }
 
-  mainWindow.on('ready-to-show', () => {
-    mainWindow?.show()
+  window.on('ready-to-show', () => {
+    window.show()
   })
 
-  windowState = new WindowStateController(mainWindow, { isCollapsed, expandedHeight }, (snapshot) =>
-    store.set({ ...store.store, ...snapshot })
+  windowState = new WindowStateController(
+    window,
+    { isCollapsed, expandedHeight, expandedWidth },
+    (snapshot) => store.set({ ...store.store, ...snapshot }),
+    {
+      // The circle needs a smaller minimum size and is not user-resizable. The outline
+      // morphs with every native resize step, so the corners round off as the window
+      // converges (and square up as it grows back) instead of switching at either end.
+      onTransitionStart: (collapsed, from, to) => {
+        if (window.isDestroyed()) return
+        if (collapsed) {
+          window.setResizable(false)
+          window.setMinimumSize(COLLAPSED_SIZE, WINDOW_MIN_HEIGHT)
+        } else if (windowShape) {
+          // The expanding window gets its native shadow and material back as it starts growing.
+          window.setHasShadow(true)
+          windowShape.setMaterial(EXPANDED_MATERIAL)
+          windowShape.setFaceGlass(false)
+        }
+        const expanded = collapsed ? from : to
+        windowShape?.morph(Math.min(expanded.width, expanded.height))
+      },
+      onTransitionEnd: (collapsed) => {
+        if (window.isDestroyed()) return
+        if (collapsed) {
+          windowShape?.set('circle')
+          // macOS draws a crisp dark edge with every window shadow; around the glass face it
+          // reads as a black outline. The face has no shadow (Liquid Glass's is 2% black).
+          if (windowShape) {
+            window.setHasShadow(false)
+            windowShape.setMaterial(COLLAPSED_MATERIAL)
+            windowShape.setFaceGlass(true)
+          }
+          return
+        }
+        window.setMinimumSize(WINDOW_MIN_WIDTH, WINDOW_MIN_HEIGHT)
+        window.setResizable(true)
+        windowShape?.set('squircle')
+      },
+      animateTo: (bounds) => windowShape?.animate(bounds, WINDOW_FRAME_ANIMATION_MS) ?? false,
+      fitToScreen: (bounds) => {
+        const { workArea } = screen.getDisplayMatching(bounds)
+        return {
+          ...bounds,
+          x: Math.min(Math.max(bounds.x, workArea.x), workArea.x + workArea.width - bounds.width),
+          y: Math.min(Math.max(bounds.y, workArea.y), workArea.y + workArea.height - bounds.height)
+        }
+      }
+    }
   )
-  mainWindow.on('closed', () => {
+  window.on('closed', () => {
     mainWindow = null
     windowState = null
   })
 
   // HMR for renderer base on electron-vite cli
   if (is.dev && process.env['ELECTRON_RENDERER_URL']) {
-    mainWindow.loadURL(process.env['ELECTRON_RENDERER_URL'])
+    window.loadURL(process.env['ELECTRON_RENDERER_URL'])
   } else {
-    mainWindow.loadFile(join(__dirname, '../renderer/index.html'))
+    window.loadFile(join(__dirname, '../renderer/index.html'))
   }
 }
 
@@ -335,7 +420,8 @@ function setupIPC(): void {
   // 获取窗口状态
   secureHandle('window:getState', () => {
     if (!windowState) throw new Error('Window is closed')
-    return windowState.getState()
+    // The renderer skips its drawn glass when the system Liquid Glass backs the face.
+    return { ...windowState.getState(), liquidGlass: windowShape?.liquidGlass ?? false }
   })
 
   // Explicit desired state avoids toggle races and supports reduced motion.
@@ -343,6 +429,16 @@ function setupIPC(): void {
     const request = parseCollapseRequest(collapsed, options)
     if (!windowState) throw new Error('Window is closed')
     return windowState.setCollapsed(request.collapsed, request.animate)
+  })
+
+  // 拖动收起后的圆（圆本身是按钮，不能用 -webkit-app-region: drag）
+  secureHandle('window:moveBy', (_event, dx: unknown, dy: unknown) => {
+    if (!mainWindow) return
+    const isDelta = (value: unknown): value is number =>
+      typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= 10000
+    if (!isDelta(dx) || !isDelta(dy)) throw new Error('Invalid window offset')
+    const [x, y] = mainWindow.getPosition()
+    mainWindow.setPosition(Math.round(x + dx), Math.round(y + dy))
   })
 
   // 关闭窗口

@@ -113,7 +113,7 @@ async function measure(label, collapse) {
     window.addEventListener('resize',resize);
     const round = n => Math.round(n * 10) / 10;
     const tick = t => { if(previous) frames.push({startMs:round(previous-start), endMs:round(t-start), durationMs:round(t-previous)}); previous=t; raf=requestAnimationFrame(tick); }; raf=requestAnimationFrame(tick);
-    const button = document.querySelector('button[aria-controls="window-content"]');
+    const button = [...document.querySelectorAll('button[aria-controls="window-content"]')].find(b=>!b.closest('[inert]'));
     const before = innerHeight;
     button.click();
     await new Promise(r => setTimeout(r,850));
@@ -283,7 +283,7 @@ try {
   await renderer.evaluate('window.windowAPI.resize(440, 640)')
   await pause(500)
   const retainedScroll = await renderer.evaluate(`(() => {
-    document.querySelector('button[aria-controls="window-content"]').focus();
+    [...document.querySelectorAll('button[aria-controls="window-content"]')].find(b=>!b.closest('[inert]')).focus();
     const list=[...document.querySelectorAll('#window-content div')].find(el=>
       el.scrollHeight>el.clientHeight+500 && ['auto','scroll'].includes(getComputedStyle(el).overflowY));
     if(!list) return null;
@@ -316,7 +316,7 @@ try {
   const rapid = await renderer.evaluate(`(async()=>{
     const startedAt=Date.now();
     const main=document.querySelector('#window-content');
-    const button=document.querySelector('button[aria-controls="window-content"]');
+    const button=[...document.querySelectorAll('button[aria-controls="window-content"]')].find(b=>!b.closest('[inert]'));
     button.click(); await new Promise(r=>setTimeout(r,40)); button.click();
     await new Promise(r=>setTimeout(r,1100));
     return {startedAt,state:(await window.windowAPI.getWindowState()).isCollapsed,retained:main===document.querySelector('#window-content'),expanded:button.getAttribute('aria-expanded'),height:innerHeight,visibility:document.visibilityState,focused:document.hasFocus()};

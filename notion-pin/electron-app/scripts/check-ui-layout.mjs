@@ -62,13 +62,20 @@ export async function checkUiLayout({ renderer, waitFor, directory }) {
     const menu = document.querySelector('[role="menu"]'), style = getComputedStyle(menu);
     const box = menu.getBoundingClientRect();
     const anchor = document.querySelector('.task-row button[aria-haspopup="menu"]').getBoundingClientRect();
-    return {background:style.backgroundColor, opacity:style.opacity, blur:style.backdropFilter,
+    const probe = document.body.appendChild(document.createElement('div'));
+    probe.className = 'glass-panel';
+    const glass = getComputedStyle(probe).backgroundColor;
+    probe.remove();
+    return {background:style.backgroundColor, glass, radius:style.borderRadius, opacity:style.opacity, blur:style.backdropFilter,
       portaled:menu.parentElement === document.body, left:box.left, anchorLeft:anchor.left,
       gap:box.top-anchor.bottom, focused:menu.contains(document.activeElement),
       options:menu.querySelectorAll('[role="menuitemradio"]').length,
       checked:menu.querySelectorAll('[aria-checked="true"]').length};
   })()`)
-  assert.equal(popup.background, 'rgb(255, 255, 255)', 'Status menu is not opaque white')
+  // The menu shares the date picker's glass panel; the fill must stay opaque (no alpha).
+  assert.equal(popup.background, popup.glass, 'Status menu does not use the glass panel fill')
+  assert(!/\/|rgba|transparent/.test(popup.background), 'Status menu fill is not opaque')
+  assert.equal(popup.radius, '10.4px', 'Status menu radius is not the 80% glass radius')
   assert.equal(popup.opacity, '1')
   assert.equal(popup.blur, 'none')
   assert(popup.portaled && popup.focused, 'Menu is clipped by the list or has no keyboard focus')

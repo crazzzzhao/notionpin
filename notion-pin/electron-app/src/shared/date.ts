@@ -20,3 +20,9 @@ export function parseNotionDate(value: string): Date | null {
   const date = new Date(value)
   return Number.isNaN(date.getTime()) ? null : date
 }
+
+/** A picked calendar day as Notion's date-only form (YYYY-MM-DD), in local time. */
+export function toNotionDate(date: Date): string {
+  const pad = (value: number): string => String(value).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+}

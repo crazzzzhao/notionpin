@@ -67,7 +67,7 @@ export async function checkAppLayout({ renderer, main, waitFor, directory }) {
           selectors.push(
             '.task-tabs .animated-tabs',
             '.task-tabs .animated-tabs > [aria-selected="true"]',
-            '.task-tabs .animated-tabs > [aria-hidden="true"]'
+            '.task-tabs .animated-tabs [data-tab-highlight]'
           )
         }
         const { elapsedMs: layoutSettleMs } = await waitForLayoutToSettle({
@@ -86,7 +86,7 @@ export async function checkAppLayout({ renderer, main, waitFor, directory }) {
           const stableControlsVisible=controls.every(el=>inside(el.getBoundingClientRect(),viewport));
           const tabsFit=!rail || [...rail.querySelectorAll('button')].every(el=>el.scrollWidth<=el.clientWidth+1 && inside(el.getBoundingClientRect(),viewport));
           let highlightAligned=true, highlightDelta=[];
-          if(rail) {const active=rail.querySelector('[aria-selected="true"]').getBoundingClientRect(); const highlight=rail.firstElementChild.getBoundingClientRect();
+          if(rail) {const active=rail.querySelector('[aria-selected="true"]').getBoundingClientRect(); const highlight=rail.querySelector('[data-tab-highlight]').getBoundingClientRect();
             highlightDelta=[active.left-highlight.left,active.top-highlight.top,active.width-highlight.width];
             highlightAligned=Math.abs(active.left-highlight.left)<1.1 && Math.abs(active.top-highlight.top)<1.1 && Math.abs(active.width-highlight.width)<1.1;}
           const stateAction=document.querySelector('.state-screen button');
@@ -112,7 +112,7 @@ export async function checkAppLayout({ renderer, main, waitFor, directory }) {
               await renderer.evaluate(`(() => {
               const rail=document.querySelector('.task-tabs .animated-tabs');
               const active=rail.querySelector('[aria-selected="true"]').getBoundingClientRect();
-              const highlight=rail.querySelector('[aria-hidden="true"]');
+              const highlight=rail.querySelector('[data-tab-highlight]');
               const bounds=highlight.getBoundingClientRect();
               return {visibility:document.visibilityState,focused:document.hasFocus(),
                 delta:[active.left-bounds.left,active.top-bounds.top,active.width-bounds.width],
@@ -146,13 +146,19 @@ export async function checkAppLayout({ renderer, main, waitFor, directory }) {
             const menu=document.querySelector('[role="menu"]'), bounds=menu.getBoundingClientRect();
             const options=[...menu.querySelectorAll('button')];
             const anchor=document.querySelector('.task-row button[aria-haspopup="menu"]').getBoundingClientRect();
-            return {inside:bounds.left>=7 && bounds.right<=innerWidth-7 && bounds.top>=7 && bounds.bottom<=innerHeight-7,
+            return {fixed:getComputedStyle(menu).position==='fixed',
+              inside:bounds.left>=7 && bounds.right<=innerWidth-7 && bounds.top>=7 && bounds.bottom<=innerHeight-7,
               labelsFit:options.every(el=>el.scrollWidth<=el.clientWidth+1),
               leadingAligned:document.documentElement.dir==='rtl' ? Math.abs(bounds.right-anchor.right)<1 : Math.abs(bounds.left-anchor.left)<1};
           })()`)
           assert(
-            menu.inside && menu.labelsFit && menu.leadingAligned,
+            menu.fixed && menu.inside && menu.labelsFit && menu.leadingAligned,
             `Task menu failed: ${screen.name}: ${JSON.stringify(menu)}`
+          )
+          const menuShot = await renderer.send('Page.captureScreenshot')
+          await writeFile(
+            join(directory, `app-${screen.name}-menu.png`),
+            Buffer.from(menuShot.data, 'base64')
           )
           await renderer.send('Input.dispatchKeyEvent', {
             type: 'keyDown',
@@ -174,27 +180,63 @@ export async function checkAppLayout({ renderer, main, waitFor, directory }) {
           await renderer.evaluate(
             `document.querySelector('.task-row button[title="Click to set due date"]').click()`
           )
-          await waitFor(`!!document.querySelector('.task-row input[type="date"]')`)
+          // The shadcn Date Picker opens its calendar in a popover.
+          await waitFor(`!!document.querySelector('.due-picker [data-slot="calendar"]')`)
           assert(
             await renderer.evaluate(
               `document.querySelector('.task-scroll').scrollWidth <= document.querySelector('.task-scroll').clientWidth + 1`
             ),
             'Date editing causes horizontal overflow'
           )
-          await renderer.evaluate(`document.querySelector('.task-row input[type="date"]').blur()`)
+          const measurePicker = `(()=>{const p=document.querySelector('.due-picker');const b=p.getBoundingClientRect();return {fits:b.left>=0 && b.top>=0 && b.right<=innerWidth+1 && b.bottom<=innerHeight+1, whole:p.scrollHeight<=p.clientHeight+1, box:[Math.round(b.left),Math.round(b.top),Math.round(b.right),Math.round(b.bottom)], viewport:[innerWidth,innerHeight]}})()`
+          // The picker scales to the room it has; only 200% page zoom may need it to scroll.
+          const checkPicker = async (where) => {
+            const picker = await renderer.evaluate(measurePicker)
+            assert(
+              picker.fits,
+              `${screen.name} (${where}): date picker does not fit in the window ${JSON.stringify(picker)}`
+            )
+            assert(
+              picker.whole || screen.zoom === 2,
+              `${screen.name} (${where}): date picker is cut off and scrolls ${JSON.stringify(picker)}`
+            )
+          }
+          await checkPicker('first task')
+          // macOS swallows clicks on drag regions; the header must accept them while open.
+          assert.equal(
+            await renderer.evaluate(
+              `getComputedStyle(document.querySelector('.window-header')).webkitAppRegion`
+            ),
+            'no-drag',
+            `${screen.name}: header stays a drag region while the date picker is open`
+          )
+          await renderer.evaluate(
+            `document.querySelector('.task-row button[title="Click to set due date"]').click()`
+          )
+          await waitFor(`!document.querySelector('.due-picker')`)
+          // A task further down opens the picker above it, or wherever there is more room.
+          await renderer.evaluate(
+            `(()=>{const all=document.querySelectorAll('.task-row button[title="Click to set due date"]');const b=all[Math.min(3,all.length-1)];b.scrollIntoView({block:'center'});b.click();return 1})()`
+          )
+          await waitFor(`!!document.querySelector('.due-picker [data-slot="calendar"]')`)
+          await checkPicker('fourth task')
+          await renderer.evaluate(
+            `(()=>{const all=document.querySelectorAll('.task-row button[title="Click to set due date"]');all[Math.min(3,all.length-1)].click();return 1})()`
+          )
+          await waitFor(`!document.querySelector('.due-picker')`)
           if (screen.zoom === 2) {
             await renderer.evaluate(
-              `document.querySelector('button[aria-controls="window-content"]').click()`
+              `[...document.querySelectorAll('button[aria-controls="window-content"]')].find(b=>!b.closest('[inert]')).click()`
             )
-            await waitFor(`innerHeight===26 && document.querySelector('#window-content').inert`)
+            await waitFor(`innerHeight===30 && document.querySelector('#window-content').inert`)
             assert(
               await renderer.evaluate(
-                `[...document.querySelectorAll('.window-header button')].every(el=>{const b=el.getBoundingClientRect();return b.top>=0 && b.bottom<=innerHeight})`
+                `(()=>{const b=document.querySelector('.window-orb').getBoundingClientRect();return innerWidth===30 && b.left>=0 && b.top>=0 && b.right<=innerWidth+0.5 && b.bottom<=innerHeight+0.5})()`
               ),
-              'Zoomed collapsed toolbar clips its controls'
+              'Zoomed collapsed circle clips its control'
             )
             await renderer.evaluate(
-              `document.querySelector('button[aria-controls="window-content"]').click()`
+              `[...document.querySelectorAll('button[aria-controls="window-content"]')].find(b=>!b.closest('[inert]')).click()`
             )
             await waitFor(`innerHeight===210 && !document.querySelector('#window-content').inert`)
           }

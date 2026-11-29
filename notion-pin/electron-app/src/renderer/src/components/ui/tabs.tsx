@@ -1,15 +1,27 @@
 'use client'
 
-import { motion } from 'motion/react'
-import { useLayoutEffect, useRef, useState } from 'react'
+import { LayoutGroup, MotionConfig, motion, type Transition } from 'motion/react'
+import type { ForwardRefExoticComponent, HTMLAttributes, RefAttributes } from 'react'
+import { useId, useRef } from 'react'
 import { cn } from '@/lib/utils'
 
 // ========== Tab 条（受控） ==========
-// 胶囊页签：外层、选中背景和按钮使用完整圆角，颜色与动画保持不变
+// 胶囊页签：外层、选中背景和按钮使用完整圆角，颜色保持不变
+
+export interface AnimatedTabIconHandle {
+  startAnimation: () => void
+  stopAnimation: () => void
+}
+
+export type AnimatedTabIcon = ForwardRefExoticComponent<
+  HTMLAttributes<HTMLDivElement> & { size?: number } & RefAttributes<AnimatedTabIconHandle>
+>
 
 export interface AnimatedTabItem {
   title: string
   value: string
+  // 可选的动画图标：点击页签时播放一次
+  icon?: AnimatedTabIcon
 }
 
 interface AnimatedTabsProps {
@@ -21,6 +33,13 @@ interface AnimatedTabsProps {
   tabClassName?: string
 }
 
+// 页签一天切换几十次：动作要快、无回弹，300ms 内落位
+const TAB_SPRING: Transition = { type: 'spring', bounce: 0, duration: 0.3 }
+// 文字入场：opacity + 轻微 blur 掩盖与宽度变化的交叠；强 ease-out
+const LABEL_ENTER: Transition = { duration: 0.18, delay: 0.08, ease: [0.23, 1, 0.32, 1] }
+// 按下反馈
+const PRESS: Transition = { duration: 0.16, ease: [0.23, 1, 0.32, 1] }
+
 export function AnimatedTabs({
   tabs,
   activeValue,
@@ -29,106 +48,110 @@ export function AnimatedTabs({
   activeTabClassName,
   tabClassName
 }: AnimatedTabsProps): React.JSX.Element {
-  const activeIndex = tabs.findIndex((tab) => tab.value === activeValue)
-  const railRef = useRef<HTMLDivElement>(null)
-  const buttonRefs = useRef<(HTMLButtonElement | null)[]>([])
-  const [highlight, setHighlight] = useState<{
-    x: number
-    y: number
-    width: number
-    height: number
-  } | null>(null)
-
-  useLayoutEffect(() => {
-    const rail = railRef.current
-    if (!rail) return
-    const measure = (): void => {
-      const button = buttonRefs.current[activeIndex]
-      if (!button) return
-      const railBounds = rail.getBoundingClientRect()
-      const buttonBounds = button.getBoundingClientRect()
-      const next = {
-        x: buttonBounds.left - railBounds.left,
-        y: buttonBounds.top - railBounds.top,
-        width: buttonBounds.width,
-        height: buttonBounds.height
-      }
-      setHighlight((previous) =>
-        previous &&
-        (['x', 'y', 'width', 'height'] as const).every((key) => previous[key] === next[key])
-          ? previous
-          : next
-      )
-    }
-    measure()
-    const resize = new ResizeObserver(measure)
-    resize.observe(rail)
-    buttonRefs.current.forEach((button) => {
-      if (button) resize.observe(button)
-    })
-    const direction = new MutationObserver(measure)
-    direction.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: ['dir'],
-      subtree: true
-    })
-    return () => {
-      resize.disconnect()
-      direction.disconnect()
-    }
-  }, [activeIndex, tabs.length])
+  // 每个页签都有图标时进入紧凑模式：未选中只显示图标，选中才展开文字
+  const compact = tabs.length > 0 && tabs.every((tab) => tab.icon)
+  const highlightId = `tab-highlight-${useId()}`
+  const iconRefs = useRef<(AnimatedTabIconHandle | null)[]>([])
 
   return (
-    <div
-      ref={railRef}
-      className={cn(
-        'animated-tabs relative grid items-stretch rounded-full p-1 text-muted-foreground max-w-full w-full',
-        containerClassName
-      )}
-      style={{
-        background: 'rgba(0, 0, 0, 0.04)',
-        border: 'none',
-        gridTemplateColumns: `repeat(${tabs.length}, minmax(0, 1fr))`
-      }}
-    >
-      {/* Measured geometry supports wrapping, two-row filters and RTL without a mirrored offset. */}
-      <motion.div
-        aria-hidden="true"
-        className={cn('absolute top-0 left-0 rounded-full pointer-events-none', activeTabClassName)}
-        style={{
-          background: 'rgba(255, 255, 255, 0.45)',
-          boxShadow: '0 0.5px 1px rgba(0,0,0,0.03)',
-          visibility: highlight ? 'visible' : 'hidden'
-        }}
-        initial={false}
-        animate={highlight ?? { x: 4, y: 4, width: 0, height: 0 }}
-        transition={{ type: 'spring', bounce: 0.2, duration: 0.4 }}
-      />
-      {tabs.map((tab, index) => (
-        <button
-          key={tab.value}
-          ref={(element) => {
-            buttonRefs.current[index] = element
-          }}
-          type="button"
-          onClick={() => onTabChange(tab.value)}
+    <MotionConfig reducedMotion="user">
+      <LayoutGroup id={highlightId}>
+        <div
           className={cn(
-            'relative flex items-center justify-center rounded-full px-2 py-1.5 text-sm font-medium min-w-0 z-10',
-            tabClassName
+            'animated-tabs relative grid items-stretch rounded-full p-1 text-muted-foreground max-w-full w-full',
+            containerClassName
           )}
-          aria-label={tab.title}
-          aria-selected={activeValue === tab.value}
+          data-compact={compact || undefined}
+          style={{
+            background: 'rgba(0, 0, 0, 0.04)',
+            border: 'none',
+            // 页签等宽铺满；紧凑模式下选中列至少容纳图标 + 完整文字，其余列平分剩余宽度
+            gridTemplateColumns: tabs
+              .map((tab) =>
+                compact && tab.value === activeValue ? 'minmax(max-content, 1fr)' : 'minmax(0, 1fr)'
+              )
+              .join(' ')
+          }}
         >
-          <span
-            className={cn(
-              'relative min-w-0 whitespace-normal wrap-anywhere transition-colors duration-200',
-              activeValue === tab.value ? 'text-foreground' : 'text-muted-foreground'
-            )}
-          >
-            {tab.title}
-          </span>
-        </button>
-      ))}
-    </div>
+          {tabs.map((tab, index) => {
+            const Icon = tab.icon
+            const isActive = activeValue === tab.value
+            const showLabel = !compact || isActive
+            const tone = isActive ? 'text-foreground' : 'text-muted-foreground'
+            return (
+              <motion.button
+                key={tab.value}
+                layout={compact}
+                transition={{ default: PRESS, layout: TAB_SPRING }}
+                whileTap={{ scale: 0.97 }}
+                type="button"
+                onClick={() => {
+                  // 图标动画只在点击时播放一次
+                  iconRefs.current[index]?.startAnimation()
+                  onTabChange(tab.value)
+                }}
+                className={cn(
+                  'relative flex items-center justify-center gap-1.5 rounded-full px-2 py-1.5 text-sm font-medium min-w-0',
+                  tabClassName
+                )}
+                style={{ borderRadius: 9999 }}
+                title={showLabel ? undefined : tab.title}
+                aria-label={tab.title}
+                aria-selected={isActive}
+              >
+                {/* 选中背景随选中页签一起布局，不再单独测量位置 */}
+                {isActive && (
+                  <motion.span
+                    layoutId="highlight"
+                    data-tab-highlight=""
+                    aria-hidden="true"
+                    className={cn(
+                      'absolute top-0 left-0 rounded-full pointer-events-none h-full w-full',
+                      activeTabClassName
+                    )}
+                    style={{
+                      borderRadius: 9999,
+                      background: 'rgba(255, 255, 255, 0.45)',
+                      boxShadow: '0 0.5px 1px rgba(0,0,0,0.03)'
+                    }}
+                    transition={TAB_SPRING}
+                  />
+                )}
+                {Icon && (
+                  <motion.span
+                    layout={compact ? 'position' : false}
+                    transition={TAB_SPRING}
+                    className="relative shrink-0"
+                  >
+                    <Icon
+                      ref={(handle) => {
+                        iconRefs.current[index] = handle
+                      }}
+                      size={16}
+                      className={cn('transition-colors duration-200', tone)}
+                    />
+                  </motion.span>
+                )}
+                {showLabel && (
+                  <motion.span
+                    layout={compact ? 'position' : false}
+                    initial={compact ? { opacity: 0, filter: 'blur(2px)' } : false}
+                    animate={{ opacity: 1, filter: 'blur(0px)' }}
+                    transition={{ default: LABEL_ENTER, layout: TAB_SPRING }}
+                    className={cn(
+                      'relative min-w-0 transition-colors duration-200',
+                      compact ? 'truncate' : 'whitespace-normal wrap-anywhere',
+                      tone
+                    )}
+                  >
+                    {tab.title}
+                  </motion.span>
+                )}
+              </motion.button>
+            )
+          })}
+        </div>
+      </LayoutGroup>
+    </MotionConfig>
   )
 }

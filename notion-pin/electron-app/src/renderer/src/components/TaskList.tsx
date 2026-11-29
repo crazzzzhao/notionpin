@@ -1,7 +1,11 @@
-import { useState, useCallback, useRef, useEffect, useMemo, memo } from 'react'
+import { useState, useCallback, useRef, useEffect, useMemo, useDeferredValue, memo } from 'react'
 import { useQuery, useQueryClient, useMutation } from '@tanstack/react-query'
 import { Button } from '@/components/ui/button'
-import { AnimatedTabs } from '@/components/ui/tabs'
+import { AnimatedTabs, type AnimatedTabIcon } from '@/components/ui/tabs'
+import { HomeIcon } from '@/components/ui/home-icon'
+import { CircleDashedIcon } from '@/components/ui/circle-dashed-icon'
+import { AlarmClockIcon } from '@/components/ui/alarm-clock-icon'
+import { AlarmClockCheckIcon } from '@/components/ui/alarm-clock-check-icon'
 import { TaskStatusSelect, type StatusOptionWithColor } from '@/components/TaskStatusSelect'
 import {
   ExternalLink,
@@ -22,19 +26,24 @@ import type {
   FieldMapping,
   StatusOption
 } from '../../../preload'
-import { parseNotionDate } from '../../../shared/date'
+import { parseNotionDate, toNotionDate } from '../../../shared/date'
+import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Calendar } from '@/components/ui/calendar'
 import { statusMatchesFilter } from '../../../shared/statusFilters'
 
 // ========== 常量配置 ==========
 
 const POLL_INTERVAL = 3 * 60 * 1000 // 3 分钟轮询
 
+// 所有页签共用的任务缓存（主进程返回同一页任务，页签只是本地过滤）
+const TASKS_QUERY_KEY = ['notion', 'tasks', 'all'] as const
+
 // Tab 配置 - 名称与 Notion 对应
-const TABS: { key: StatusFilterKey; label: string }[] = [
-  { key: 'all', label: 'All' },
-  { key: 'todo', label: 'Not started' },
-  { key: 'in-progress', label: 'In progress' },
-  { key: 'done', label: 'Done' }
+const TABS: { key: StatusFilterKey; label: string; icon?: AnimatedTabIcon }[] = [
+  { key: 'all', label: 'All', icon: HomeIcon },
+  { key: 'todo', label: 'Not started', icon: CircleDashedIcon },
+  { key: 'in-progress', label: 'In progress', icon: AlarmClockIcon },
+  { key: 'done', label: 'Done', icon: AlarmClockCheckIcon }
 ]
 
 // Notion API 颜色名 → hex（与 Notion UI 一致）
@@ -68,7 +77,8 @@ interface TaskItemProps {
   updateError: NotionError | null
 }
 
-function TaskItem({
+// memo：切换页签、轮询状态变化时，未变的任务行不再重新渲染
+const TaskItem = memo(function TaskItem({
   task,
   statusOptions,
   onUpdate,
@@ -128,14 +138,46 @@ function TaskItem({
     }
   }
 
-  // ========== Due 编辑 ==========
-  const [isEditingDue, setIsEditingDue] = useState(false)
-  const handleDueChange = (e: React.ChangeEvent<HTMLInputElement>): void => {
-    const newDue = e.target.value || null
+  // ========== Due 编辑（shadcn Date Picker：Popover + Calendar）==========
+  const [isDueOpen, setIsDueOpen] = useState(false)
+  // Clicks Radix never sees must still close the picker: the header is a native drag region
+  // (macOS takes those clicks to move the window), and clicks outside the window only blur it.
+  useEffect(() => {
+    if (!isDueOpen) return
+    const root = document.documentElement
+    root.dataset.popoverOpen = 'true'
+    const close = (): void => setIsDueOpen(false)
+    window.addEventListener('blur', close)
+    return () => {
+      delete root.dataset.popoverOpen
+      window.removeEventListener('blur', close)
+    }
+  }, [isDueOpen])
+  const dueTriggerRef = useRef<HTMLButtonElement>(null)
+  const [dueZoom, setDueZoom] = useState<number>(DUE_PICKER_ZOOM.max)
+  const [dueTopAnchor, setDueTopAnchor] = useState<DueAnchor | null>(null)
+  // Show the whole picker at 80%: beside the date when one side has room, otherwise pinned to
+  // the top of the window (over the header). Only a window too short even for that scales it
+  // down, to 60% at most, so the header and Clear row are never cut off.
+  const handleDueOpenChange = (open: boolean): void => {
+    const trigger = dueTriggerRef.current
+    if (open && trigger) {
+      const box = trigger.getBoundingClientRect()
+      const height = task.due ? DUE_PICKER_HEIGHT.withClear : DUE_PICKER_HEIGHT.plain
+      const beside = Math.max(box.top, window.innerHeight - box.bottom) - DUE_PICKER_GAP
+      const fitsBeside = beside >= height * DUE_PICKER_ZOOM.max
+      const room = fitsBeside ? beside : window.innerHeight - 2 * DUE_PICKER_GAP
+      setDueTopAnchor(fitsBeside ? null : topAnchor(box.left))
+      setDueZoom(Math.min(DUE_PICKER_ZOOM.max, Math.max(DUE_PICKER_ZOOM.min, room / height)))
+    }
+    setIsDueOpen(open)
+  }
+  const selectedDue = task.due ? parseNotionDate(task.due) : null
+  const setDue = (newDue: string | null): void => {
     if (newDue !== task.due) {
       onUpdate(task.id, [{ field: 'due', value: newDue }])
     }
-    setIsEditingDue(false)
+    setIsDueOpen(false)
   }
 
   // 日期格式化 - 设计稿 daIAG: Today / Jan 27
@@ -257,27 +299,50 @@ function TaskItem({
               onChange={handleStatusChange}
             />
             {/* .task-due: 12px, 设计稿 muted-foreground */}
-            {isEditingDue ? (
-              <input
-                type="date"
-                value={task.due || ''}
-                onChange={handleDueChange}
-                onBlur={() => setIsEditingDue(false)}
-                autoFocus
-                className={`min-w-0 max-w-full text-xs border border-ring rounded px-1.5 py-0.5 bg-background focus:outline-none focus:ring-1 focus:ring-ring ${getDueColor(
-                  task.due
-                )}`}
-              />
-            ) : (
-              <button
-                type="button"
-                onClick={() => setIsEditingDue(true)}
-                className={`flex min-w-6 min-h-6 shrink-0 items-center text-xs ${getDueColor(task.due)} cursor-pointer hover:opacity-80 transition-opacity`}
-                title="Click to set due date"
+            <Popover open={isDueOpen} onOpenChange={handleDueOpenChange}>
+              {dueTopAnchor && <PopoverAnchor virtualRef={dueTopAnchor} />}
+              <PopoverTrigger asChild>
+                <button
+                  ref={dueTriggerRef}
+                  type="button"
+                  className={`task-due flex min-w-6 min-h-6 shrink-0 items-center text-xs ${getDueColor(task.due)} cursor-pointer hover:opacity-80 transition-opacity`}
+                  title="Click to set due date"
+                  aria-label={task.due ? `Due ${formatDue(task.due)}, change date` : 'Set due date'}
+                >
+                  {task.due ? (
+                    formatDue(task.due)
+                  ) : (
+                    <span className="text-muted-foreground">—</span>
+                  )}
+                </button>
+              </PopoverTrigger>
+              {/* Size limits live in .due-picker (they must account for its zoom). */}
+              <PopoverContent
+                className="due-picker glass-panel w-auto p-0"
+                style={{ '--due-picker-zoom': dueZoom } as React.CSSProperties}
+                align="start"
+                collisionPadding={8}
               >
-                {task.due ? formatDue(task.due) : <span className="text-muted-foreground">—</span>}
-              </button>
-            )}
+                <Calendar
+                  className="ios-calendar"
+                  showOutsideDays={false}
+                  formatters={{ formatWeekdayName: formatIosWeekday }}
+                  mode="single"
+                  required
+                  selected={selectedDue ?? undefined}
+                  defaultMonth={selectedDue ?? undefined}
+                  onSelect={(date) => setDue(toNotionDate(date))}
+                  autoFocus
+                />
+                {task.due && (
+                  <div className="ios-calendar-footer">
+                    <button type="button" onClick={() => setDue(null)}>
+                      Clear Date
+                    </button>
+                  </div>
+                )}
+              </PopoverContent>
+            </Popover>
           </div>
         </div>
       </div>
@@ -289,7 +354,25 @@ function TaskItem({
       )}
     </div>
   )
-}
+})
+
+// The iOS picker at full (kit) size: 377pt tall with its bottom row, 324pt without it.
+const DUE_PICKER_HEIGHT = { withClear: 377, plain: 324 } as const
+// Shown at 80% of the kit size, shrinking to 60% where the window has less room.
+const DUE_PICKER_ZOOM = { max: 0.8, min: 0.6 } as const
+// Popover offset from the date plus Radix collision padding.
+const DUE_PICKER_GAP = 4 + 8
+
+type DueAnchor = React.RefObject<{ getBoundingClientRect: () => DOMRect }>
+
+// A point at the top of the window, above the date: the picker opens downward from it.
+const topAnchor = (left: number): DueAnchor => ({
+  current: { getBoundingClientRect: () => new DOMRect(left, DUE_PICKER_GAP - 4, 0, 0) }
+})
+
+// iOS pickers label weekdays with three uppercase letters (SUN, MON…).
+const formatIosWeekday = (date: Date): string =>
+  date.toLocaleDateString('en-US', { weekday: 'short' }).toUpperCase()
 
 // ========== 错误显示组件 - 设计稿 b9usq ==========
 
@@ -392,7 +475,7 @@ interface TaskTabsProps {
 }
 
 function TaskTabs({ activeTab, onTabChange }: TaskTabsProps): React.JSX.Element {
-  const tabItems = TABS.map((t) => ({ title: t.label, value: t.key }))
+  const tabItems = TABS.map((t) => ({ title: t.label, value: t.key, icon: t.icon }))
 
   return (
     <div className="task-filters shrink-0 relative z-10">
@@ -510,12 +593,13 @@ export const TaskList = memo(function TaskList({
     return toStatusOptionsWithColor(prop?.options)
   }, [schemaData, fieldMapping?.statusPropertyId])
 
-  // TanStack Query 查询任务
+  // TanStack Query 查询任务：主进程每次都取同一页任务再按状态过滤，
+  // 所以只取一次 all，页签在本地过滤——切换页签不再发网络请求、不再闪 Loading
   const { data, isLoading, isFetching, isError, error, refetch, dataUpdatedAt } = useQuery({
-    queryKey: ['notion', 'tasks', activeTab],
+    queryKey: TASKS_QUERY_KEY,
     queryFn: async () => {
       const result = await window.notionAPI.queryTasks({
-        statusFilter: activeTab
+        statusFilter: 'all'
       })
       if (!result.success) {
         throw result.error
@@ -532,6 +616,13 @@ export const TaskList = memo(function TaskList({
     staleTime: 30 * 1000,
     retry: false
   })
+
+  // 页签高亮立即响应；列表过滤用延迟值在后台渲染，不和切换动画抢主线程
+  const listTab = useDeferredValue(activeTab)
+  const tasks = useMemo(
+    () => (data?.tasks ?? []).filter((task) => statusMatchesFilter(task.status, listTab)),
+    [data?.tasks, listTab]
+  )
 
   // 向 App 暴露 refetch 和 isFetching（用于刷新按钮和 Toast）
   useEffect(() => {
@@ -550,16 +641,9 @@ export const TaskList = memo(function TaskList({
   type TasksCacheData = { tasks: NotionTask[]; hasMore?: boolean; totalFetched?: number }
 
   // 更新任务 Mutation（乐观更新）
-  // 传入 currentTab 避免闭包中 activeTab 过时
+  // 所有页签共用一份缓存：改状态后任务会自动移入/移出当前页签的过滤结果
   const updateMutation = useMutation({
-    mutationFn: async ({
-      pageId,
-      updates
-    }: {
-      pageId: string
-      updates: PropertyUpdate[]
-      currentTab: StatusFilterKey // 用于 onMutate/onError 中正确获取当前 tab
-    }) => {
+    mutationFn: async ({ pageId, updates }: { pageId: string; updates: PropertyUpdate[] }) => {
       const result = await window.notionAPI.updateTask({ pageId, updates })
       if (!result.success) {
         throw result.error
@@ -567,27 +651,15 @@ export const TaskList = memo(function TaskList({
       return result
     },
     // 乐观更新
-    onMutate: async ({ pageId, updates, currentTab }) => {
+    onMutate: async ({ pageId, updates }) => {
       // 取消所有 tasks 相关的查询，避免覆盖乐观更新
       await queryClient.cancelQueries({ queryKey: ['notion', 'tasks'] })
 
       // 记录正在更新的任务
       setUpdatingTaskIds((prev) => new Set(prev).add(pageId))
 
-      // 保存所有相关 tabs 的快照用于回滚
-      const previousCurrentTab = queryClient.getQueryData<TasksCacheData>([
-        'notion',
-        'tasks',
-        currentTab
-      ])
-      const previousAllTab =
-        currentTab !== 'all'
-          ? queryClient.getQueryData<TasksCacheData>(['notion', 'tasks', 'all'])
-          : undefined
-
-      // 提取新状态值（用于判断是否符合筛选）
-      const statusUpdate = updates.find((u) => u.field === 'status')
-      const newStatus = statusUpdate ? statusUpdate.value : undefined
+      // 保存快照用于回滚
+      const previousTasks = queryClient.getQueryData<TasksCacheData>(TASKS_QUERY_KEY)
 
       // 辅助函数：更新单个任务
       const updateTaskInList = (task: NotionTask): NotionTask => {
@@ -605,60 +677,16 @@ export const TaskList = memo(function TaskList({
         return updated
       }
 
-      // 1. 更新 all tab 的缓存（如果有且当前不在 all）
-      if (currentTab !== 'all' && previousAllTab) {
-        queryClient.setQueryData<TasksCacheData>(['notion', 'tasks', 'all'], (old) => {
-          if (!old) return old
-          return {
-            ...old,
-            tasks: old.tasks.map(updateTaskInList)
-          }
-        })
-      }
+      queryClient.setQueryData<TasksCacheData>(TASKS_QUERY_KEY, (old) =>
+        old ? { ...old, tasks: old.tasks.map(updateTaskInList) } : old
+      )
 
-      // 2. 更新当前 tab 的缓存
-      queryClient.setQueryData<TasksCacheData>(['notion', 'tasks', currentTab], (old) => {
-        if (!old) return old
-
-        // 如果是 all tab，直接更新
-        if (currentTab === 'all') {
-          return {
-            ...old,
-            tasks: old.tasks.map(updateTaskInList)
-          }
-        }
-
-        // 非 all tab：检查新状态是否符合当前筛选
-        // 如果不符合，从列表移除；如果符合，更新状态
-        if (newStatus !== undefined && !statusMatchesFilter(newStatus, currentTab)) {
-          // 新状态不符合当前 tab 筛选，移除该任务
-          return {
-            ...old,
-            tasks: old.tasks.filter((task) => task.id !== pageId)
-          }
-        } else {
-          // 符合筛选，正常更新
-          return {
-            ...old,
-            tasks: old.tasks.map(updateTaskInList)
-          }
-        }
-      })
-
-      return { previousCurrentTab, previousAllTab, currentTab }
+      return { previousTasks }
     },
     // 错误回滚
     onError: (err, { pageId }, context) => {
-      // 回滚当前 tab 的数据
-      if (context?.previousCurrentTab) {
-        queryClient.setQueryData(
-          ['notion', 'tasks', context.currentTab],
-          context.previousCurrentTab
-        )
-      }
-      // 回滚 all tab 的数据（如果有）
-      if (context?.previousAllTab) {
-        queryClient.setQueryData(['notion', 'tasks', 'all'], context.previousAllTab)
+      if (context?.previousTasks) {
+        queryClient.setQueryData(TASKS_QUERY_KEY, context.previousTasks)
       }
       // 显示错误
       setUpdateError(err as unknown as NotionError)
@@ -685,11 +713,13 @@ export const TaskList = memo(function TaskList({
   })
 
   // 处理任务更新
+  // mutate 引用稳定（整个 mutation 对象每次渲染都会变），保证 TaskItem 的 memo 生效
+  const { mutate: mutateTask } = updateMutation
   const handleTaskUpdate = useCallback(
     (pageId: string, updates: PropertyUpdate[]) => {
-      updateMutation.mutate({ pageId, updates, currentTab: activeTab })
+      mutateTask({ pageId, updates })
     },
-    [updateMutation, activeTab]
+    [mutateTask]
   )
 
   // 手动刷新
@@ -722,8 +752,6 @@ export const TaskList = memo(function TaskList({
     )
   }
 
-  const tasks = data?.tasks || []
-
   return (
     <div className="flex flex-col h-full min-h-0">
       <TaskTabs activeTab={activeTab} onTabChange={setActiveTab} />
@@ -739,7 +767,7 @@ export const TaskList = memo(function TaskList({
             onOpenSettings={onOpenSettings}
           />
         ) : tasks.length === 0 ? (
-          <EmptyState statusFilter={activeTab} />
+          <EmptyState statusFilter={listTab} />
         ) : (
           <div className="flex flex-col gap-2">
             {tasks.map((task) => (
@@ -784,7 +812,7 @@ export const TaskList = memo(function TaskList({
               title="Settings"
               aria-label="Open settings"
             >
-              <Settings2 style={{ width: 16, height: 16, color: '#737373' }} />
+              <Settings2 className="size-(--icon-size) text-icon" />
             </button>
           )}
         </div>

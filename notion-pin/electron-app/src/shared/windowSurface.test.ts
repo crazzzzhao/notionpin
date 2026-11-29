@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url'
 const sourceRoot = join(dirname(fileURLToPath(import.meta.url)), '..')
 
 describe('single-owner macOS window surface', () => {
-  it('leaves the outer rounded clip, blur and shadow to the native window', () => {
+  it('leaves the outer clip, blur and shadow to the native window and its squircle mask', () => {
     const css = readFileSync(join(sourceRoot, 'renderer/src/globals.css'), 'utf8')
     const surface = css.match(/^\.window-surface\s*\{([^}]+)\}/m)?.[1]
     expect(surface).toBeDefined()
@@ -14,8 +14,16 @@ describe('single-owner macOS window surface', () => {
     const base = readFileSync(join(sourceRoot, 'renderer/src/assets/main.css'), 'utf8')
     expect(base.match(/body\s*\{([^}]+)\}/)?.[1]).not.toContain('border-radius')
     const main = readFileSync(join(sourceRoot, 'main/index.ts'), 'utf8')
-    expect(main).toContain('roundedCorners: true')
+    // System corners stay as the fallback whenever the squircle addon is unavailable.
+    expect(main).toContain('roundedCorners: !windowShape')
     expect(main).toContain("vibrancy: 'sidebar'")
+    // One native mask clips both the glass and the web contents; no CSS outline can drift.
+    const shape = readFileSync(join(sourceRoot, 'main/windowShape.ts'), 'utf8')
+    expect(shape).not.toContain('insertCSS')
+    expect(css).not.toContain('mask-box-image')
+    const addon = readFileSync(join(sourceRoot, '../native/window-shape/window_shape.mm'), 'utf8')
+    expect(addon).toContain('effectView.maskImage = mask')
+    expect(addon).toContain('contentView.layer.mask = self.contentMask')
   })
 
   it('keeps collapsed content mounted but inaccessible, with a short opacity-only transition', () => {

@@ -13,7 +13,12 @@ const windowAPI = {
   getWindowState: (): Promise<{
     isCollapsed: boolean
     bounds: { x: number; y: number; width: number; height: number } | null
+    expandedSize?: { width: number; height: number }
+    liquidGlass?: boolean
   }> => ipcRenderer.invoke('window:getState'),
+
+  // 拖动收起后的圆
+  moveBy: (dx: number, dy: number): Promise<void> => ipcRenderer.invoke('window:moveBy', dx, dy),
 
   // 关闭窗口
   close: (): Promise<void> => ipcRenderer.invoke('window:close'),

@@ -7,7 +7,11 @@ export interface WindowAPI {
   getWindowState: () => Promise<{
     isCollapsed: boolean
     bounds: { x: number; y: number; width: number; height: number } | null
+    expandedSize?: { width: number; height: number }
+    liquidGlass?: boolean
   }>
+  /** 拖动收起后的圆 */
+  moveBy: (dx: number, dy: number) => Promise<void>
   close: () => Promise<void>
   minimize: () => Promise<void>
   resize: (width: number, height: number) => Promise<void>

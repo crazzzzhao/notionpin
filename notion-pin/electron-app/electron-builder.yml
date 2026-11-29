@@ -8,11 +8,15 @@ files:
   - '!**/.vscode/*'
   - '!src/**/*'
   - '!scripts/**/*'
+  - '!native{,/**/*}'
   - '!**/*.test.*'
   - '!electron.vite.config.{js,ts,mjs,cjs}'
   - '!{.eslintcache,eslint.config.mjs,.prettierignore,.prettierrc.yaml,dev-app-update.yml,CHANGELOG.md,README.md}'
   - '!{.env,.env.*,.npmrc,pnpm-lock.yaml}'
   - '!{tsconfig.json,tsconfig.node.json,tsconfig.web.json}'
+# The squircle window addon is loaded with dlopen, so it must live outside app.asar.
+asarUnpack:
+  - resources/native/**
 mac:
   target:
     - dmg

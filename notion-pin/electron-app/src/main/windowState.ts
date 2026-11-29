@@ -1,8 +1,12 @@
 import type { BrowserWindow } from 'electron'
 import type { WindowBounds } from '../shared/windowState'
 
-export const COLLAPSED_HEIGHT = 52
+/** Collapsed windows become a circle of this diameter, pinned to the top-right corner. */
+export const COLLAPSED_SIZE = 60
+/** Kept for callers that only care about the collapsed height. */
+export const COLLAPSED_HEIGHT = COLLAPSED_SIZE
 export const DEFAULT_EXPANDED_HEIGHT = 420
+export const DEFAULT_EXPANDED_WIDTH = 400
 export const WINDOW_SAVE_DELAY_MS = 200
 const RESIZE_SETTLE_DELAY_MS = 100
 const RESIZE_TIMEOUT_MS = 1000
@@ -11,6 +15,7 @@ export interface SavedWindowState {
   isCollapsed: boolean
   windowBounds: WindowBounds
   expandedHeight: number
+  expandedWidth: number
 }
 
 type NativeWindow = Pick<
@@ -18,31 +23,69 @@ type NativeWindow = Pick<
   'getBounds' | 'setBounds' | 'isDestroyed' | 'on' | 'removeListener'
 >
 
+export interface WindowStateHooks {
+  /** Runs before the native frame changes (e.g. relax the minimum size, start the morph). */
+  onTransitionStart?: (collapsed: boolean, from: WindowBounds, to: WindowBounds) => void
+  /** Runs once the native frame has settled in its new state. */
+  onTransitionEnd?: (collapsed: boolean) => void
+  /** Keeps a restored expanded window on screen. */
+  fitToScreen?: (bounds: WindowBounds) => WindowBounds
+  /** Animates the frame itself; returns false to fall back to Electron's animated setBounds. */
+  animateTo?: (bounds: WindowBounds) => boolean
+}
+
 export function normalizeExpandedHeight(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) && value >= COLLAPSED_HEIGHT
     ? Math.round(value)
     : DEFAULT_EXPANDED_HEIGHT
 }
 
+export function normalizeExpandedWidth(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= DEFAULT_EXPANDED_WIDTH
+    ? Math.round(value)
+    : DEFAULT_EXPANDED_WIDTH
+}
+
+/** The circle shares the expanded window's top-right corner. */
+export function collapsedBounds(bounds: WindowBounds): WindowBounds {
+  return {
+    x: bounds.x + bounds.width - COLLAPSED_SIZE,
+    y: bounds.y,
+    width: COLLAPSED_SIZE,
+    height: COLLAPSED_SIZE
+  }
+}
+
+/** Grows back from the circle's top-right corner. */
+export function expandedBounds(circle: WindowBounds, width: number, height: number): WindowBounds {
+  return { x: circle.x + circle.width - width, y: circle.y, width, height }
+}
+
+const sameSize = (a: WindowBounds, b: WindowBounds): boolean =>
+  a.width === b.width && a.height === b.height
+
 /** Owns native geometry; synchronous storage stays out of animation frames. */
 export class WindowStateController {
   private collapsed: boolean
   private expandedHeight: number
+  private expandedWidth: number
   private saveTimer: ReturnType<typeof setTimeout> | undefined
   private resizeTimer: ReturnType<typeof setTimeout> | undefined
   private resizeSettleTimer: ReturnType<typeof setTimeout> | undefined
-  private targetHeight: number | undefined
+  private target: WindowBounds | undefined
   private pending: Promise<boolean> | undefined
   private finishResize: (() => void) | undefined
   private lastSaved = ''
 
   constructor(
     private readonly window: NativeWindow,
-    initial: { isCollapsed: boolean; expandedHeight: number },
-    private readonly persist: (state: SavedWindowState) => void
+    initial: { isCollapsed: boolean; expandedHeight: number; expandedWidth?: number },
+    private readonly persist: (state: SavedWindowState) => void,
+    private readonly hooks: WindowStateHooks = {}
   ) {
     this.collapsed = initial.isCollapsed
     this.expandedHeight = normalizeExpandedHeight(initial.expandedHeight)
+    this.expandedWidth = normalizeExpandedWidth(initial.expandedWidth)
     window.on('move', this.scheduleSave)
     window.on('resize', this.onResize)
     window.on('resized', this.onResized)
@@ -50,9 +93,14 @@ export class WindowStateController {
     window.on('closed', this.dispose)
   }
 
-  getState = (): { isCollapsed: boolean; bounds: WindowBounds } => ({
+  getState = (): {
+    isCollapsed: boolean
+    bounds: WindowBounds
+    expandedSize: { width: number; height: number }
+  } => ({
     isCollapsed: this.collapsed,
-    bounds: this.window.getBounds()
+    bounds: this.window.getBounds(),
+    expandedSize: { width: this.expandedWidth, height: this.expandedHeight }
   })
 
   setCollapsed = async (collapsed: boolean, animate: boolean): Promise<boolean> => {
@@ -62,23 +110,34 @@ export class WindowStateController {
 
     clearTimeout(this.saveTimer)
     const bounds = this.window.getBounds()
-    if (!this.collapsed) this.expandedHeight = normalizeExpandedHeight(bounds.height)
+    if (!this.collapsed) {
+      this.expandedHeight = normalizeExpandedHeight(bounds.height)
+      this.expandedWidth = normalizeExpandedWidth(bounds.width)
+    }
     const previousCollapsed = this.collapsed
     this.collapsed = collapsed
-    const height = collapsed ? COLLAPSED_HEIGHT : this.expandedHeight
+    const fit = this.hooks.fitToScreen ?? ((next: WindowBounds) => next)
+    const target = collapsed
+      ? collapsedBounds(bounds)
+      : fit(expandedBounds(bounds, this.expandedWidth, this.expandedHeight))
 
     let resolveResize!: (value: boolean) => void
     const completion = new Promise<boolean>((resolve) => {
       resolveResize = resolve
     })
     this.pending = completion
-    this.targetHeight = height
+    this.target = target
     this.finishResize = () => {
       clearTimeout(this.resizeTimer)
       clearTimeout(this.resizeSettleTimer)
-      this.targetHeight = undefined
+      this.target = undefined
       this.finishResize = undefined
       this.pending = undefined
+      try {
+        this.hooks.onTransitionEnd?.(this.collapsed)
+      } catch {
+        console.warn('Window transition cleanup failed')
+      }
       // Let the last native frame and the IPC reply finish before synchronous I/O.
       // A new toggle cancels this trailing save; close still flushes immediately.
       this.scheduleSave()
@@ -87,8 +146,9 @@ export class WindowStateController {
     // 'resized' normally completes the request. A missing event must not lock IPC.
     this.resizeTimer = setTimeout(() => this.finishResize?.(), RESIZE_TIMEOUT_MS)
     try {
-      this.window.setBounds({ ...bounds, height }, animate)
-      if (!animate || bounds.height === height) this.finishResize?.()
+      this.hooks.onTransitionStart?.(collapsed, bounds, target)
+      if (!(animate && this.hooks.animateTo?.(target))) this.window.setBounds(target, animate)
+      if (!animate || sameSize(bounds, target)) this.finishResize?.()
     } catch (error) {
       this.collapsed = previousCollapsed
       this.finishResize?.()
@@ -103,10 +163,10 @@ export class WindowStateController {
     this.saveTimer = setTimeout(this.flush, WINDOW_SAVE_DELAY_MS)
   }
 
-  private hasReachedTargetHeight = (): boolean =>
-    this.targetHeight !== undefined &&
+  private hasReachedTarget = (): boolean =>
+    this.target !== undefined &&
     !this.window.isDestroyed() &&
-    this.window.getBounds().height === this.targetHeight
+    sameSize(this.window.getBounds(), this.target)
 
   private onResize = (): void => {
     clearTimeout(this.resizeSettleTimer)
@@ -114,17 +174,17 @@ export class WindowStateController {
       this.scheduleSave()
       return
     }
-    if (!this.hasReachedTargetHeight()) return
+    if (!this.hasReachedTarget()) return
     // Some native resizes reach the target without a 'resized' acknowledgement.
     // Observe a quiet final frame so later clicks do not queue behind the timeout.
     this.resizeSettleTimer = setTimeout(() => {
-      if (this.hasReachedTargetHeight()) this.finishResize?.()
+      if (this.hasReachedTarget()) this.finishResize?.()
     }, RESIZE_SETTLE_DELAY_MS)
   }
 
   private onResized = (): void => {
     if (this.finishResize) {
-      if (this.hasReachedTargetHeight()) this.finishResize()
+      if (this.hasReachedTarget()) this.finishResize()
     } else this.scheduleSave()
   }
 
@@ -134,14 +194,14 @@ export class WindowStateController {
     const bounds = this.window.getBounds()
     if (!this.collapsed && !this.pending) {
       this.expandedHeight = normalizeExpandedHeight(bounds.height)
+      this.expandedWidth = normalizeExpandedWidth(bounds.width)
     }
     const snapshot: SavedWindowState = {
       isCollapsed: this.collapsed,
-      // Closing mid-animation should restore its intended height, not a partial frame.
-      windowBounds: this.pending
-        ? { ...bounds, height: this.collapsed ? COLLAPSED_HEIGHT : this.expandedHeight }
-        : bounds,
-      expandedHeight: this.expandedHeight
+      // Closing mid-animation should restore its intended geometry, not a partial frame.
+      windowBounds: this.pending && this.target ? { ...this.target } : bounds,
+      expandedHeight: this.expandedHeight,
+      expandedWidth: this.expandedWidth
     }
     const serialized = JSON.stringify(snapshot)
     if (serialized === this.lastSaved) return

@@ -20,11 +20,43 @@
   --color-border: hsl(214.3 31.8% 91.4% / 0.6);
   --color-input: hsl(214.3 31.8% 91.4%);
   --color-ring: hsl(222.2 84% 4.9%);
+  /*
+   * Icons: one size, one rendered stroke and two colours for every UI icon.
+   *   action icons (header, picker arrows, footer) 18px; tab icons 16px (beside 14px labels)
+   *   stroke 1.5px as drawn on screen, whatever the icon's size or zoom
+   *   colour muted-foreground, foreground when active
+   */
+  --icon-size: 18px;
+  --icon-size-sm: 16px;
+  --icon-stroke: 1.5px;
+  /* The same 1.5px expressed in lucide's 24-unit grid, for each icon size. */
+  --icon-stroke-units: 2; /* 18px */
+  --icon-stroke-units-sm: 2.25; /* 16px */
+  --color-icon: var(--color-muted-foreground);
+  --color-icon-active: var(--color-foreground);
+  /* iOS Accents/Blue (#007AFF), the app's existing action blue, as a shadcn-style token. */
+  --color-brand: hsl(211 100% 50%);
   --radius: 0.5rem;
+
+  /*
+   * Floating panel (the due-date popover), derived from the shadcn tokens. The Figma glass
+   * rim (side slivers, Plus-lighter bands) only reads as glass over a translucent, refracting
+   * body; on this opaque panel it looked like stray grey lines, so the panel keeps a quiet
+   * hairline, a top highlight and a soft lift instead.
+   */
+  --color-glass-fill: color-mix(in oklab, var(--color-popover) 98.5%, var(--color-foreground));
+  --color-glass-hairline: color-mix(in oklab, var(--color-foreground) 9%, transparent);
+  --color-glass-highlight: color-mix(in oklab, var(--color-popover) 90%, transparent);
+  --color-glass-lift: color-mix(in oklab, var(--color-foreground) 12%, transparent);
+  --color-glass-contact: color-mix(in oklab, var(--color-foreground) 6%, transparent);
+  /* Date and time picker container radius (iOS 27 kit: 13). */
+  --radius-glass: 13px;
 }
 
 :root {
   --nopin-scrollbar-width: 6px;
+  /* Strong ease-out for entering/exiting UI (Emil Kowalski's curve). */
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --background: 0 0% 100% / 0.72;
   --foreground: 222.2 84% 4.9%;
   --card: 0 0% 100% / 0.6;
@@ -105,7 +137,7 @@ body {
 
 /* Do not draw a second radius/mask/shadow over the native vibrancy surface. */
 .window-surface {
-  background: rgba(255, 255, 255, 0.15);
+  background: transparent;
   overflow: hidden;
 }
 
@@ -113,6 +145,402 @@ body {
 html[data-browser-preview='true'] .window-surface {
   border-radius: 16px;
   background: rgba(245, 245, 245, 0.95);
+}
+
+/*
+ * Collapse: content fades out first (web content that repaints during a native resize lags
+ * the frame and jitters), then the native window shrinks into the face at its top-right
+ * corner while its glass outline morphs, frame by frame, into the face's circle. The face
+ * fades in once the circle has formed; its apple sits outside the glass, breaking the
+ * outline. Expanding hides the face at once, grows the empty glass, then fades content in.
+ * Exits are faster than entrances.
+ */
+.window-panel {
+  position: absolute;
+  inset-block-start: 0;
+  right: 0;
+  width: 100%;
+  height: 100%;
+  /* The tint lives on the panel so nothing web-drawn shows while the frame animates. */
+  background: rgb(255 255 255 / 0.15);
+  transform-origin: top right;
+  transition:
+    opacity 220ms var(--ease-out),
+    transform 260ms var(--ease-out);
+}
+
+.window-panel:not([data-phase='expanded']) {
+  width: var(--panel-width, 100%);
+  height: var(--panel-height, 100%);
+  opacity: 0;
+  pointer-events: none;
+}
+
+.window-panel[data-phase='collapsing'] {
+  transform: scale(0.97);
+  transition-duration: 90ms;
+}
+
+/* Hidden outright while the frame grows back, so it fades in on the settled window. */
+.window-panel[data-phase='expanding'],
+.window-panel[data-phase='collapsed'] {
+  visibility: hidden;
+  transform: scale(0.98);
+  transition: none;
+}
+
+.window-orb {
+  position: absolute;
+  top: 0;
+  right: 0;
+  /* The collapsed window is the face; page zoom can leave fewer CSS pixels than 60. */
+  width: min(60px, 100vw);
+  height: min(60px, 100dvh);
+  opacity: 0;
+  pointer-events: none;
+  /* Leaving the collapsed state hides the face at once, before the glass starts growing. */
+  transition: none;
+}
+
+.window-surface[data-phase='collapsed'] .window-orb {
+  opacity: 1;
+  pointer-events: auto;
+  transition: opacity 180ms var(--ease-out);
+}
+
+/* Artwork, glass rim and apple share one transform so they scale together. */
+.window-orb-art {
+  position: absolute;
+  inset: 0;
+  transform: scale(0.92);
+  transform-origin: 56% 56%;
+  pointer-events: none;
+  transition: transform 220ms var(--ease-out);
+}
+
+.window-surface[data-phase='collapsed'] .window-orb-art {
+  transform: none;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .window-surface[data-phase='collapsed'] .window-orb:hover .window-orb-art {
+    transform: scale(1.04);
+  }
+}
+
+/* Press feedback stays subtle (0.95–0.98) and immediate. */
+.window-surface[data-phase='collapsed'] .window-orb:active .window-orb-art {
+  transform: scale(0.96);
+  transition-duration: 120ms;
+}
+
+/*
+ * The face is a piece of clear glass, after iOS 27 "Liquid Glass / Regular / Small" (light):
+ *   Glass effect   frost 6 (nearly clear — so the native frosting is faded out while
+ *                  collapsed), refraction 70 and depth 30 (a bright-then-dark band just
+ *                  inside the rim), dispersion 20 (a faint red/blue fringe), light 0° at 25%
+ *   Inner shadows  #282828 y ±40 blur 10 spread −40 in Plus lighter (top and bottom edge
+ *                  light), #E6E6E6 y 40 blur 30 in Plus darker (soft depth)
+ *   Fills          a light translucent tint
+ *   Drop shadows   0.5pt #E8E8E8 hairline, ±1.25pt #D0D0D0 side slivers, and a lift — made
+ *                  stronger than Figma's 2% so the glass sits on the desktop
+ * Values are scaled from Figma's 48pt circle to this ~46pt face.
+ */
+.window-orb-glass {
+  position: absolute;
+  left: var(--glass-left);
+  top: var(--glass-top);
+  width: var(--glass-size);
+  height: var(--glass-size);
+  border-radius: 9999px;
+  background:
+    /* specular light from above (light 0°) */
+    radial-gradient(70% 42% at 50% 6%, rgb(255 255 255 / 0.85) 0%, rgb(255 255 255 / 0) 72%),
+    /* caustic: light focused through the glass onto the bottom */
+    radial-gradient(62% 34% at 50% 97%, rgb(255 255 255 / 0.55) 0%, rgb(255 255 255 / 0) 70%),
+    /* refraction band: background bent at the rim, bright then dark at the edge */
+    radial-gradient(
+        circle at 50% 50%,
+        rgb(255 255 255 / 0) 0 70%,
+        rgb(255 255 255 / 0.3) 84%,
+        rgb(255 255 255 / 0.12) 92%,
+        rgb(0 0 0 / 0.14) 98%,
+        rgb(0 0 0 / 0.2) 100%
+      ),
+    /* tint: mostly clear, a little light */ rgb(246 246 248 / 0.42);
+  box-shadow:
+    /* dispersion fringe */
+    inset 0.8px 0 1px rgb(255 70 120 / 0.28),
+    inset -0.8px 0 1px rgb(60 140 255 / 0.28),
+    /* rim slivers and hairline */ 1.25px 0 0 -0.75px #d0d0d0,
+    -1.25px 0 0 -0.75px #d0d0d0,
+    0 0 0 0.5px rgb(232 232 232 / 0.9),
+    /* lift */ 0 3px 7px rgb(0 0 0 / 0.2),
+    0 1px 2px rgb(0 0 0 / 0.12);
+}
+
+/* With the system Liquid Glass (macOS 26+) behind the face, it does the real refraction,
+   blur and edge light; the drawn approximation stays off. */
+html[data-liquid-glass='true'] .window-orb-glass {
+  display: none;
+}
+
+.glass-panel {
+  position: relative;
+  border-radius: var(--radius-glass);
+  background: var(--color-glass-fill);
+  border: 0;
+  box-shadow:
+    0 0 0 0.5px var(--color-glass-hairline),
+    inset 0 0.5px 0 var(--color-glass-highlight),
+    0 10px 30px var(--color-glass-lift),
+    0 2px 6px var(--color-glass-contact);
+}
+
+/* The status menu uses the date picker's glass at the picker's 80% scale: the same fill,
+   hairline and shadows, with the corner radius scaled to match. Rows sit 4px inside, so
+   their corners are concentric with the panel's. `position` is restated because
+   .glass-panel sets it to relative. */
+.status-menu {
+  --status-menu-radius: calc(var(--radius-glass) * 0.8);
+  position: fixed;
+  border-radius: var(--status-menu-radius);
+}
+
+.status-menu [role='menuitemradio'] {
+  border-radius: calc(var(--status-menu-radius) - 4px);
+}
+
+/*
+ * iOS 27 "Date and time – Pickers" (Compact, light), 1:1 from the Figma kit, every colour bound
+ * to a shadcn token:
+ *   container  370pt wide, 13pt radius, Liquid Glass (.glass-panel)
+ *   header     Body/Emphasized 17/22 Labels/Primary, 20pt inset; disclosure chevron Bold 13
+ *              Accents/Blue; month arrows SF Pro Medium 20 Labels/Primary
+ *   weekdays   Semibold 13/18 uppercase Labels/Tertiary
+ *   days       Regular 20/24 −0.45 in 51.3pt cells; 38pt circles: selected Semibold
+ *              Backgrounds/Primary on the app blue (the kit's black read too heavy here);
+ *              today is not highlighted. Labels use foreground at 82% for the same reason.
+ *   footer     separator inset 11.6pt, Body/Regular 17/22 row (the kit's Time row; here the
+ *              Clear action)
+ */
+/* The kit's picker is sized for a phone; this floating window shows it at 80%, every
+   dimension scaled together so the proportions stay 1:1. Radix reports the free space in
+   screen pixels, so the limits are divided by the zoom; otherwise the panel is capped 20%
+   short and starts scrolling (and the focused day scrolls the header out of view). */
+.due-picker {
+  --due-picker-zoom: 0.8;
+  zoom: var(--due-picker-zoom);
+  max-width: calc(var(--radix-popover-content-available-width) / var(--due-picker-zoom));
+  max-height: calc(var(--radix-popover-content-available-height) / var(--due-picker-zoom));
+  overflow: auto;
+}
+
+.ios-calendar {
+  /* Softer than full foreground so the picker sits with the rest of the window. */
+  --ios-label: color-mix(in oklab, var(--color-foreground) 82%, var(--color-popover));
+  --ios-label-tertiary: color-mix(in oklab, var(--color-foreground) 30%, transparent);
+  --ios-blue: var(--color-brand);
+  --ios-separator: color-mix(in oklab, var(--color-foreground) 18%, transparent);
+  /* Shrinks only when the window (or zoom) leaves less than 370pt. */
+  --cell-size: min(51.3px, calc((100vw - 27px) / 7));
+  padding: 0 5.5px !important;
+  background: transparent !important;
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif;
+  color: var(--ios-label);
+}
+
+.ios-calendar .rdp-month_caption {
+  height: 49px;
+  justify-content: flex-start;
+  padding-inline: 14.5px 0;
+}
+
+.ios-calendar .rdp-caption_label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 17px;
+  line-height: 22px;
+  font-weight: 600;
+  letter-spacing: -0.43px;
+}
+
+.ios-calendar .rdp-nav {
+  top: 2.5px;
+  right: 2px;
+  left: auto;
+  width: auto;
+  gap: 1.5px;
+}
+
+.ios-calendar .rdp-button_previous,
+.ios-calendar .rdp-button_next {
+  width: 44px;
+  height: 44px;
+  border-radius: 9999px;
+  color: var(--color-icon);
+}
+
+/* Month arrows follow the icon tokens on screen: the picker is zoomed, so size and stroke
+   are divided by the zoom (lucide draws on a 24-unit grid). */
+.ios-calendar .rdp-chevron {
+  width: calc(var(--icon-size) / var(--due-picker-zoom, 1));
+  height: calc(var(--icon-size) / var(--due-picker-zoom, 1));
+  stroke-width: var(--icon-stroke-units);
+}
+
+.ios-calendar .rdp-month {
+  gap: 0;
+}
+
+.ios-calendar .rdp-weekdays {
+  height: 18px;
+}
+
+.ios-calendar .rdp-weekday {
+  font-size: 13px;
+  line-height: 18px;
+  font-weight: 600;
+  text-transform: uppercase;
+  color: var(--ios-label-tertiary);
+}
+
+.ios-calendar .rdp-week {
+  margin-top: 0;
+  height: var(--cell-size);
+}
+
+.ios-calendar .rdp-day,
+.ios-calendar .rdp-today {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: var(--cell-size);
+  height: var(--cell-size);
+  background: transparent;
+  border-radius: 0;
+}
+
+.ios-calendar .rdp-day_button {
+  width: min(38px, calc(var(--cell-size) - 4px));
+  height: min(38px, calc(var(--cell-size) - 4px));
+  min-width: 0;
+  aspect-ratio: auto;
+  margin: auto;
+  border-radius: 9999px;
+  font-size: 20px;
+  line-height: 24px;
+  font-weight: 400;
+  letter-spacing: -0.45px;
+  color: var(--ios-label);
+  background: transparent;
+  /* No ring on the day focused when the picker opens; keyboard focus still shows one. */
+  box-shadow: none;
+  outline: none;
+}
+
+.ios-calendar .rdp-day_button:focus-visible {
+  outline: 2px solid var(--ios-blue);
+  outline-offset: 2px;
+}
+
+/* The selected day is focused when the picker opens and its filled circle already marks it;
+   a ring there is noise. Arrowing to another day still shows the ring on that day. */
+.ios-calendar .rdp-day_button[data-selected-single='true']:focus-visible {
+  outline: none;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .ios-calendar .rdp-day_button:hover {
+    background: color-mix(in oklab, var(--color-foreground) 6%, transparent);
+  }
+}
+
+.ios-calendar .rdp-day_button[data-selected-single='true'] {
+  color: var(--color-popover);
+  background: var(--ios-blue);
+  font-weight: 600;
+  letter-spacing: 0;
+}
+
+.ios-calendar-footer {
+  margin: 0 11.6px;
+  border-top: 0.5px solid color-mix(in oklab, var(--color-foreground) 18%, transparent);
+}
+
+.ios-calendar-footer button {
+  width: 100%;
+  min-height: 52px;
+  padding: 15px 8.4px;
+  text-align: start;
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', system-ui, sans-serif;
+  font-size: 17px;
+  line-height: 22px;
+  letter-spacing: -0.43px;
+  color: var(--color-brand);
+}
+
+/* Plus-lighter edge light along the top and bottom rims, and Plus-darker soft depth. */
+.window-orb-glass::before,
+.window-orb-glass::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+}
+
+.window-orb-glass::before {
+  mix-blend-mode: plus-lighter;
+  box-shadow:
+    inset 0 3px 3px -1px rgb(40 40 40),
+    inset 0 -3px 3px -1px rgb(40 40 40),
+    inset 0 2px 1.5px -1px rgb(150 150 150),
+    inset 0 -2px 1.5px -1px rgb(90 90 90);
+}
+
+.window-orb-glass::after {
+  mix-blend-mode: plus-darker;
+  box-shadow: inset 0 9px 9px -6px rgb(230 230 230);
+}
+
+.window-orb-layers {
+  position: absolute;
+  inset: 0;
+}
+
+/* Artwork is placed so its head ring matches the native glass circle exactly. */
+.window-orb-face,
+.window-orb-apple {
+  position: absolute;
+  top: 0;
+  left: var(--face-left);
+  width: var(--face-width);
+  height: var(--face-height);
+  overflow: visible;
+  user-select: none;
+}
+
+/* 16px tab icons draw a 2-unit stroke on a 24-unit grid (1.33px); match the 1.5px token. */
+.animated-tabs svg {
+  stroke-width: var(--icon-stroke-units-sm);
+}
+
+/* A round focus ring on the glass circle, not the square button. */
+.window-orb:focus-visible {
+  outline: none;
+}
+
+.window-orb:focus-visible::after {
+  content: '';
+  position: absolute;
+  left: var(--glass-left);
+  top: var(--glass-top);
+  width: var(--glass-size);
+  height: var(--glass-size);
+  border-radius: 9999px;
+  box-shadow: 0 0 0 2px #007aff;
+  pointer-events: none;
 }
 
 .window-content {
@@ -159,11 +587,11 @@ html[data-browser-preview='true'] .window-surface {
     padding-block: 4px;
   }
 
-  .animated-tabs {
+  .animated-tabs:not([data-compact]) {
     grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
   }
 
-  .animated-tabs button {
+  .animated-tabs:not([data-compact]) button {
     padding-inline: 2px;
   }
 }
@@ -171,6 +599,12 @@ html[data-browser-preview='true'] .window-surface {
 /* Native collapse can leave fewer CSS pixels available when the page is zoomed. */
 .window-header {
   height: min(48px, 100dvh);
+}
+
+/* While a popover is open the header stops being a native drag region, so a click on it
+   reaches the page and dismisses the popover instead of moving the window. */
+html[data-popover-open='true'] .window-header {
+  -webkit-app-region: no-drag !important;
 }
 
 /* State views share a spacing rhythm and remain scrollable in short windows. */
@@ -196,6 +630,18 @@ html[data-browser-preview='true'] .window-surface {
   .window-content {
     transition: none;
     will-change: auto;
+  }
+
+  /* No movement, but keep a short cross-fade so the change stays legible. */
+  .window-panel,
+  .window-orb-art,
+  .window-surface[data-phase] .window-orb-art {
+    transform: none !important;
+  }
+
+  .window-panel[data-phase='expanded'],
+  .window-surface[data-phase='collapsed'] .window-orb {
+    transition: opacity 150ms ease;
   }
 }
 

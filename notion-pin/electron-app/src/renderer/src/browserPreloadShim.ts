@@ -10,6 +10,7 @@ if (typeof window !== 'undefined' && !isElectron && !window.windowAPI) {
       return isCollapsed
     },
     getWindowState: async () => ({ isCollapsed, bounds: null }),
+    moveBy: noop,
     close: noop,
     minimize: noop,
     resize: noop,

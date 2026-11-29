@@ -1,5 +1,7 @@
 import type { WindowTransitionOptions } from '../../../shared/windowState'
 
+export type CollapsePhase = 'expanded' | 'collapsing' | 'collapsed' | 'expanding'
+
 interface CollapseAPI {
   setCollapsed: (collapsed: boolean, options: WindowTransitionOptions) => Promise<boolean>
   getWindowState: () => Promise<{ isCollapsed: boolean }>
@@ -9,10 +11,17 @@ interface CollapseAPI {
 export function createWindowCollapse(
   api: CollapseAPI,
   shouldAnimate: () => boolean,
-  onError: () => void
+  onError: () => void,
+  /**
+   * Animated collapses wait this long before resizing natively, so web content has faded out
+   * before the window frame moves (web content that repaints during a native resize lags it).
+   */
+  collapseLeadMs = 0
 ): {
   initialize: (collapsed: boolean) => void
   getSnapshot: () => boolean
+  /** Desired state plus whether the native window has finished getting there. */
+  getPhase: () => CollapsePhase
   subscribe: (listener: () => void) => () => void
   toggle: () => Promise<void>
 } {
@@ -21,11 +30,25 @@ export function createWindowCollapse(
   let running: Promise<void> | undefined
   const listeners = new Set<() => void>()
   const notify = (): void => listeners.forEach((listener) => listener())
+  const phase = (): CollapsePhase =>
+    desired
+      ? actual && !running
+        ? 'collapsed'
+        : 'collapsing'
+      : !actual && !running
+        ? 'expanded'
+        : 'expanding'
 
   const reconcile = async (): Promise<void> => {
     try {
       while (desired !== actual) {
-        actual = await api.setCollapsed(desired, { animate: shouldAnimate() })
+        const animate = shouldAnimate()
+        if (desired && animate && collapseLeadMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, collapseLeadMs))
+          // A reversal during the fade cancels the native collapse altogether.
+          if (desired === actual) break
+        }
+        actual = await api.setCollapsed(desired, { animate })
       }
     } catch {
       try {
@@ -38,6 +61,7 @@ export function createWindowCollapse(
       onError()
     } finally {
       running = undefined
+      notify()
     }
   }
 
@@ -48,6 +72,7 @@ export function createWindowCollapse(
       notify()
     },
     getSnapshot: () => desired,
+    getPhase: phase,
     subscribe(listener) {
       listeners.add(listener)
       return () => listeners.delete(listener)

@@ -112,15 +112,12 @@ function StatusMenu({
       role="menu"
       aria-label="Task status"
       onKeyDown={handleKeyDown}
-      className="fixed z-50 w-44 max-w-[calc(100vw-16px)] overflow-y-auto overscroll-contain rounded-xl p-1 text-popover-foreground"
+      className="status-menu glass-panel z-50 w-44 max-w-[calc(100vw-16px)] overflow-y-auto overscroll-contain p-1 text-popover-foreground"
       style={{
         left: position?.left ?? 0,
         top: position?.top ?? 0,
         maxHeight: position?.maxHeight,
-        visibility: position ? 'visible' : 'hidden',
-        backgroundColor: 'hsl(var(--popover))',
-        boxShadow:
-          '0 0 0 1px rgba(0,0,0,0.08), 0 2px 4px rgba(0,0,0,0.08), 0 8px 24px rgba(0,0,0,0.12)'
+        visibility: position ? 'visible' : 'hidden'
       }}
     >
       {options.map((option) => (
@@ -134,7 +131,7 @@ function StatusMenu({
             onClose(true)
             onChange(option.value)
           }}
-          className="flex min-h-8 w-full items-center gap-2 rounded-lg px-2 py-1 text-start text-xs hover:bg-muted focus-visible:bg-muted focus-visible:outline-offset-[-2px]"
+          className="flex min-h-8 w-full items-center gap-2 px-2 py-1 text-start text-xs hover:bg-muted focus-visible:bg-muted focus-visible:outline-offset-[-2px]"
         >
           <span
             className="min-w-0 wrap-anywhere rounded px-1.5 py-0.5"
