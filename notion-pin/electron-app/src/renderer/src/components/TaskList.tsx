@@ -1,23 +1,10 @@
+import { panelAnchor, presentPanel } from '@/lib/taskPanel'
 import { useState, useCallback, useRef, useEffect, useMemo, useDeferredValue, memo } from 'react'
 import { useQuery, useQueryClient, useMutation } from '@tanstack/react-query'
 import { Button } from '@/components/ui/button'
 import { AnimatedTabs, type AnimatedTabIcon } from '@/components/ui/tabs'
-import { HomeIcon } from '@/components/ui/home-icon'
-import { CircleDashedIcon } from '@/components/ui/circle-dashed-icon'
-import { AlarmClockIcon } from '@/components/ui/alarm-clock-icon'
-import { AlarmClockCheckIcon } from '@/components/ui/alarm-clock-check-icon'
 import { TaskStatusSelect, type StatusOptionWithColor } from '@/components/TaskStatusSelect'
-import {
-  ExternalLink,
-  Check,
-  X,
-  LoaderCircle,
-  Inbox,
-  CircleAlert,
-  CircleCheck,
-  CircleX,
-  Settings2
-} from 'lucide-react'
+import { SFSymbol } from '@/components/ui/sf-symbol'
 import type {
   NotionTask,
   NotionError,
@@ -29,6 +16,7 @@ import type {
 import { parseNotionDate, toNotionDate } from '../../../shared/date'
 import { Popover, PopoverAnchor, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
 import { Calendar } from '@/components/ui/calendar'
+import type { Toast } from '../../../shared/toast'
 import { statusMatchesFilter } from '../../../shared/statusFilters'
 
 // ========== 常量配置 ==========
@@ -40,10 +28,10 @@ const TASKS_QUERY_KEY = ['notion', 'tasks', 'all'] as const
 
 // Tab 配置 - 名称与 Notion 对应
 const TABS: { key: StatusFilterKey; label: string; icon?: AnimatedTabIcon }[] = [
-  { key: 'all', label: 'All', icon: HomeIcon },
-  { key: 'todo', label: 'Not started', icon: CircleDashedIcon },
-  { key: 'in-progress', label: 'In progress', icon: AlarmClockIcon },
-  { key: 'done', label: 'Done', icon: AlarmClockCheckIcon }
+  { key: 'all', label: 'All', icon: 'square.grid.2x2' },
+  { key: 'todo', label: 'Not started', icon: 'circle.dashed' },
+  { key: 'in-progress', label: 'In progress', icon: 'alarm' },
+  { key: 'done', label: 'Done', icon: 'clock.badge.checkmark' }
 ]
 
 // Notion API 颜色名 → hex（与 Notion UI 一致）
@@ -180,6 +168,22 @@ const TaskItem = memo(function TaskItem({
     setIsDueOpen(false)
   }
 
+  const [nativeDateOpen, setNativeDateOpen] = useState(false)
+  const showDue = async (open: boolean): Promise<void> => {
+    const button = dueTriggerRef.current
+    if (!open || !button) return handleDueOpenChange(false)
+    if (nativeDateOpen) return
+    const date = selectedDue ? toNotionDate(selectedDue) : ''
+    setNativeDateOpen(true)
+    const result = await presentPanel(button, { kind: 'date', anchor: panelAnchor(button), date })
+    setNativeDateOpen(false)
+    if (result === null) return handleDueOpenChange(true)
+    if (result === 'clear') return setDue(null)
+    // A no-op confirmation must preserve a Notion timestamp and its time zone.
+    if (result !== date && /^\d{4}-\d{2}-\d{2}$/.test(result) && parseNotionDate(result))
+      setDue(result)
+  }
+
   // 日期格式化 - 设计稿 daIAG: Today / Jan 27
   const formatDue = (due: string | null): string => {
     if (!due) return ''
@@ -217,19 +221,16 @@ const TaskItem = memo(function TaskItem({
 
   // Due 日期颜色
   const getDueColor = (due: string | null): string => {
-    if (!due) return 'text-muted-foreground'
+    if (!due) return 'text-meta'
     const date = parseNotionDate(due)
-    if (!date) return 'text-muted-foreground'
+    if (!date) return 'text-meta'
     const today = new Date()
     today.setHours(0, 0, 0, 0)
 
-    if (date < today) {
-      return 'text-muted-foreground' // 已过期，不用 red
-    }
     if (date.toDateString() === today.toDateString()) {
       return 'text-amber-500' // 今天
     }
-    return 'text-muted-foreground'
+    return 'text-meta'
   }
 
   const statusStyle = getStatusStyle(task.status)
@@ -251,21 +252,21 @@ const TaskItem = memo(function TaskItem({
                   onChange={(e) => setEditTitle(e.target.value)}
                   onKeyDown={handleTitleKeyDown}
                   onBlur={handleTitleSave}
-                  className="flex-1 px-1.5 py-0.5 text-sm border border-ring rounded bg-background focus:outline-none focus:ring-1 focus:ring-ring min-w-0"
+                  className="flex-1 px-1.5 py-0.5 text-sm border border-input rounded bg-background min-w-0"
                 />
                 <button
                   onClick={handleTitleSave}
                   aria-label="Save title"
-                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded hover:bg-muted"
+                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full glass-mini"
                 >
-                  <Check className="h-3 w-3 text-green-600" />
+                  <SFSymbol name="checkmark" className="text-green-600" />
                 </button>
                 <button
                   onClick={handleTitleCancel}
                   aria-label="Cancel title edit"
-                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded hover:bg-muted"
+                  className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full glass-mini"
                 >
-                  <X className="h-3 w-3 text-muted-foreground" />
+                  <SFSymbol name="xmark" className="text-muted-foreground" />
                 </button>
               </div>
             ) : (
@@ -282,11 +283,11 @@ const TaskItem = memo(function TaskItem({
             )}
             <button
               onClick={handleOpenInNotion}
-              className="flex h-6 w-6 items-center justify-center shrink-0 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 rounded hover:bg-muted transition-opacity duration-150"
+              className="flex h-6 w-6 items-center justify-center shrink-0 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 bg-transparent text-muted-foreground hover:text-foreground focus-visible:text-foreground transition-[color,opacity] duration-150"
               title="Open in Notion"
               aria-label={`Open in Notion: ${task.title}`}
             >
-              <ExternalLink className="h-3 w-3 text-muted-foreground" />
+              <SFSymbol name="arrow.up.right" />
             </button>
           </div>
 
@@ -298,22 +299,18 @@ const TaskItem = memo(function TaskItem({
               style={statusStyle}
               onChange={handleStatusChange}
             />
-            {/* .task-due: 12px, 设计稿 muted-foreground */}
-            <Popover open={isDueOpen} onOpenChange={handleDueOpenChange}>
+            <Popover open={isDueOpen} onOpenChange={(open) => void showDue(open)}>
               {dueTopAnchor && <PopoverAnchor virtualRef={dueTopAnchor} />}
               <PopoverTrigger asChild>
                 <button
                   ref={dueTriggerRef}
+                  aria-expanded={nativeDateOpen || isDueOpen}
                   type="button"
-                  className={`task-due flex min-w-6 min-h-6 shrink-0 items-center text-xs ${getDueColor(task.due)} cursor-pointer hover:opacity-80 transition-opacity`}
+                  className={`task-due rounded-full justify-center px-1.5 flex min-w-6 min-h-6 shrink-0 items-center text-xs ${getDueColor(task.due)} cursor-pointer hover:opacity-80 transition-opacity`}
                   title="Click to set due date"
                   aria-label={task.due ? `Due ${formatDue(task.due)}, change date` : 'Set due date'}
                 >
-                  {task.due ? (
-                    formatDue(task.due)
-                  ) : (
-                    <span className="text-muted-foreground">—</span>
-                  )}
+                  {task.due ? formatDue(task.due) : <span>—</span>}
                 </button>
               </PopoverTrigger>
               {/* Size limits live in .due-picker (they must account for its zoom). */}
@@ -389,7 +386,7 @@ function ErrorDisplay({ error, onRetry, onOpenSettings }: ErrorDisplayProps): Re
 
   return (
     <div className="state-screen">
-      <CircleAlert className="h-8 w-8 shrink-0" style={{ color: '#FF3B30' }} />
+      <SFSymbol name="exclamationmark.circle" style={{ color: '#FF3B30' }} />
       <div className="w-full space-y-2">
         <p className="text-xs font-medium text-center" style={{ color: '#FF3B30' }}>
           {isMappingError ? 'Please configure field mapping' : 'Failed to load tasks'}
@@ -399,11 +396,14 @@ function ErrorDisplay({ error, onRetry, onOpenSettings }: ErrorDisplayProps): Re
         </p>
         {isPermissionError && (
           <p className="text-xs text-amber-600 text-center">
-            💡 Notion → ••• → Add connections → 选择 Integration
+            <SFSymbol name="lightbulb" className="align-middle" /> Notion → ••• → Add connections →
+            选择 Integration
           </p>
         )}
         {error.code === 'rate_limited' && error.retryAfter && (
-          <p className="text-xs text-amber-600">⏱ Retry after {error.retryAfter}s</p>
+          <p className="text-xs text-amber-600">
+            <SFSymbol name="stopwatch" className="align-middle" /> Retry after {error.retryAfter}s
+          </p>
         )}
       </div>
       {isMappingError && onOpenSettings && (
@@ -446,7 +446,7 @@ function EmptyState({ statusFilter }: EmptyStateProps): React.JSX.Element {
 
   return (
     <div className="state-screen">
-      <Inbox className="h-8 w-8 shrink-0 text-muted-foreground opacity-50" />
+      <SFSymbol name="tray" className="text-muted-foreground opacity-50" />
       <span className="text-[13px] font-medium text-muted-foreground">
         {messages[statusFilter]}
       </span>
@@ -459,10 +459,11 @@ function EmptyState({ statusFilter }: EmptyStateProps): React.JSX.Element {
 function LoadingState(): React.JSX.Element {
   return (
     <div className="state-screen">
-      <LoaderCircle className="h-6 w-6 animate-spin shrink-0" style={{ color: '#007AFF' }} />
-      <span className="text-[13px] font-medium" style={{ color: '#737373' }}>
-        Loading...
-      </span>
+      <SFSymbol
+        name="arrow.triangle.2.circlepath"
+        className="motion-safe:animate-spin text-muted-foreground"
+      />
+      <span className="text-[13px] font-medium text-meta">Loading...</span>
     </div>
   )
 }
@@ -481,53 +482,12 @@ function TaskTabs({ activeTab, onTabChange }: TaskTabsProps): React.JSX.Element 
     <div className="task-filters shrink-0 relative z-10">
       <div className="task-tabs px-4 py-2">
         <AnimatedTabs
+          nativeLens
           tabs={tabItems}
           activeValue={activeTab}
           onTabChange={(v) => onTabChange(v as StatusFilterKey)}
         />
       </div>
-    </div>
-  )
-}
-
-// ========== Sonner Toast - 设计稿 ztHkN (Success) / g85va (Error) 100% 复刻
-// padding 12 16, gap 12, cornerRadius 8, bg #fff, border #e5e5e5
-// shadow: blur 12, color #0000000d, offset y:4, spread -1
-// icon: circle-check 18x18 #16a34a | circle-x 18x18 #d44c47
-// text: Inter 12px normal #737373
-
-interface SonnerToastProps {
-  type: 'success' | 'error'
-  onDismiss: () => void
-}
-
-function SonnerToast({ type, onDismiss }: SonnerToastProps): React.JSX.Element {
-  useEffect(() => {
-    const timer = setTimeout(onDismiss, 3000)
-    return () => clearTimeout(timer)
-  }, [onDismiss])
-
-  const isSuccess = type === 'success'
-  return (
-    <div
-      className="app-toast fixed bottom-14 inset-x-4 mx-auto w-fit max-w-[calc(100vw_-_32px)] z-40 flex items-start animate-in slide-in-from-bottom-2"
-      style={{
-        padding: '12px 16px',
-        gap: 12,
-        background: '#ffffff',
-        border: '1px solid #e5e5e5',
-        borderRadius: 8,
-        boxShadow: '0 4px 12px -1px rgba(0,0,0,0.05)'
-      }}
-    >
-      {isSuccess ? (
-        <CircleCheck className="h-[18px] w-[18px] shrink-0" style={{ color: '#16a34a' }} />
-      ) : (
-        <CircleX className="h-[18px] w-[18px] shrink-0" style={{ color: '#d44c47' }} />
-      )}
-      <span className="min-w-0" style={{ fontSize: 12, color: '#737373' }}>
-        {isSuccess ? 'Changes saved successfully' : 'Failed to update task'}
-      </span>
     </div>
   )
 }
@@ -549,6 +509,7 @@ function toStatusOptionsWithColor(opts: StatusOption[] | undefined): StatusOptio
 // ========== 主组件 ==========
 
 interface TaskListProps {
+  onToast: (toast: Toast) => void
   isConfigured: boolean
   fieldMapping?: FieldMapping | null
   onOpenSettings?: () => void
@@ -560,12 +521,11 @@ export const TaskList = memo(function TaskList({
   isConfigured,
   fieldMapping,
   onOpenSettings,
-  onQueryReady
+  onQueryReady,
+  onToast
 }: TaskListProps): React.JSX.Element {
   const queryClient = useQueryClient()
   const [activeTab, setActiveTab] = useState<StatusFilterKey>('all')
-  const [updateError, setUpdateError] = useState<NotionError | null>(null)
-  const [updateSuccess, setUpdateSuccess] = useState(false)
   const [updatingTaskIds, setUpdatingTaskIds] = useState<Set<string>>(new Set())
 
   // 获取 Database Schema（含 status 选项和颜色）
@@ -684,12 +644,12 @@ export const TaskList = memo(function TaskList({
       return { previousTasks }
     },
     // 错误回滚
-    onError: (err, { pageId }, context) => {
+    onError: (_, { pageId }, context) => {
       if (context?.previousTasks) {
         queryClient.setQueryData(TASKS_QUERY_KEY, context.previousTasks)
       }
       // 显示错误
-      setUpdateError(err as unknown as NotionError)
+      onToast({ type: 'error', message: 'Failed to update task' })
       // 移除更新状态
       setUpdatingTaskIds((prev) => {
         const next = new Set(prev)
@@ -697,14 +657,13 @@ export const TaskList = memo(function TaskList({
         return next
       })
     },
-    // 成功后 - 设计稿 qu2Ld: "Changes saved successfully"
     onSuccess: (_, { pageId }) => {
       setUpdatingTaskIds((prev) => {
         const next = new Set(prev)
         next.delete(pageId)
         return next
       })
-      setUpdateSuccess(true)
+      onToast({ type: 'success', message: 'Changes saved' })
       // 延迟 5 秒后静默同步，确保最终一致性（避免乐观更新与服务端不一致）
       setTimeout(() => {
         queryClient.invalidateQueries({ queryKey: ['notion', 'tasks'] })
@@ -736,12 +695,6 @@ export const TaskList = memo(function TaskList({
     const minutes = date.getMinutes().toString().padStart(2, '0')
     return `${hours}:${minutes}`
   }
-
-  // 清除更新 Toast（成功/失败）
-  const handleDismissToast = useCallback(() => {
-    setUpdateError(null)
-    setUpdateSuccess(false)
-  }, [])
 
   // 未配置状态
   if (!isConfigured) {
@@ -784,42 +737,24 @@ export const TaskList = memo(function TaskList({
         )}
       </div>
 
-      <footer
-        className="flex min-h-10 items-center justify-end px-4 py-2 shrink-0 relative"
-        style={{
-          boxShadow: '0 -3px 7px rgba(0, 0, 0, 0.06)',
-          backgroundColor: 'rgba(255, 255, 255, 0.5)',
-          backdropFilter: 'blur(8px)',
-          WebkitBackdropFilter: 'blur(8px)'
-        }}
-      >
+      <footer className="glass-footer flex min-h-12 items-center justify-end px-[14px] pt-1.5 pb-[14px] shrink-0 relative">
         <div className="flex min-w-0 items-center gap-3">
-          <span
-            className="min-w-0 wrap-anywhere text-xs"
-            style={{
-              fontSize: 12,
-              fontWeight: 400,
-              color: '#737373',
-              opacity: 0.7
-            }}
-          >
+          <span className="min-w-0 wrap-anywhere text-xs text-meta">
             Last sync: {formatLastSynced() || '--:--'}
           </span>
           {onOpenSettings && (
             <button
               onClick={onOpenSettings}
-              className="flex h-6 w-6 shrink-0 items-center justify-center rounded transition-opacity duration-150 hover:opacity-80"
+              data-window-action=""
+              className="glass-circle flex size-7 shrink-0 items-center justify-center rounded-full"
               title="Settings"
               aria-label="Open settings"
             >
-              <Settings2 className="size-(--icon-size) text-icon" />
+              <SFSymbol name="slider.horizontal.3" />
             </button>
           )}
         </div>
       </footer>
-
-      {updateSuccess && <SonnerToast type="success" onDismiss={handleDismissToast} />}
-      {updateError && <SonnerToast type="error" onDismiss={handleDismissToast} />}
     </div>
   )
 })

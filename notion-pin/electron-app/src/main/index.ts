@@ -1,11 +1,23 @@
-import { app, shell, BrowserWindow, ipcMain, screen, safeStorage } from 'electron'
+import {
+  app,
+  shell,
+  BrowserWindow,
+  ipcMain,
+  nativeTheme,
+  screen,
+  safeStorage,
+  systemPreferences
+} from 'electron'
 import type { IpcMainInvokeEvent } from 'electron'
 import { join } from 'path'
 import { pathToFileURL } from 'node:url'
 import { optimizer, is } from '@electron-toolkit/utils'
 import { prepareLocalConfig } from './configMigration'
 import { createWindowShape, loadWindowShape, type WindowShape } from './windowShape'
-import { parseCollapseRequest } from '../shared/windowState'
+import { isToast } from '../shared/toast'
+import { showNativeSettings } from './nativeSettings'
+import { parseTaskPanel } from '../shared/taskPanel'
+import { parseCollapseRequest, glassBounds } from '../shared/windowState'
 import {
   COLLAPSED_SIZE,
   collapsedBounds,
@@ -41,7 +53,7 @@ const WINDOW_MIN_WIDTH = 400
 const WINDOW_MIN_HEIGHT = 52
 // Collapse/expand frame animation; under 300ms per the motion guidelines.
 const WINDOW_FRAME_ANIMATION_MS = 280
-// The expanded window's vibrancy; the collapsed face fades it out and draws clear glass.
+// Fade the expanded window's vibrancy when the orb takes over.
 const EXPANDED_MATERIAL = 'sidebar'
 const COLLAPSED_MATERIAL = 'none'
 
@@ -81,6 +93,7 @@ interface StoreSchema {
   isCollapsed: boolean
   expandedHeight: number
   expandedWidth?: number
+  darkMode?: boolean
   // Settings - token 加密存储
   encryptedToken: string | null
   databaseId: string | null
@@ -210,6 +223,9 @@ async function initStore(): Promise<void> {
     }
   })
 
+  // Follow macOS until the user makes an explicit choice in Nopin.
+  const darkMode = store.get('darkMode')
+  if (typeof darkMode === 'boolean') nativeTheme.themeSource = darkMode ? 'dark' : 'light'
   initializeSafeStorageCompatibility()
   app.setName(APPLICATION_NAME)
 }
@@ -336,6 +352,8 @@ function createWindow(): void {
       onTransitionStart: (collapsed, from, to) => {
         if (window.isDestroyed()) return
         if (collapsed) {
+          windowShape?.dismissPanel()
+          windowShape?.setToast(null)
           window.setResizable(false)
           window.setMinimumSize(COLLAPSED_SIZE, WINDOW_MIN_HEIGHT)
         } else if (windowShape) {
@@ -375,7 +393,19 @@ function createWindow(): void {
       }
     }
   )
+  window.on('close', () => windowShape?.dismissPanel())
+  const clearWindowGlass = (): void => {
+    windowShape?.dismissPanel()
+    windowShape?.setToast(null)
+    windowShape?.setTabGlass(null)
+    windowShape?.setControlGlass([])
+  }
+  window.webContents.on('did-start-navigation', (details) => {
+    if (details.isMainFrame && !details.isSameDocument) clearWindowGlass()
+  })
+  window.webContents.on('render-process-gone', clearWindowGlass)
   window.on('closed', () => {
+    windowShape = null
     mainWindow = null
     windowState = null
   })
@@ -417,18 +447,73 @@ function setupIPC(): void {
     })
   }
 
+  secureHandle('window:controlColors', () => {
+    if (process.platform !== 'darwin') return null
+    const accent = systemPreferences.getAccentColor().replace(/^#/, '')
+    return {
+      accent: `#${accent}`,
+      focus: systemPreferences.getColor('keyboard-focus-indicator')
+    }
+  })
+
+  secureHandle('window:taskPanel', async (event, input: unknown) => {
+    if (!mainWindow || !windowState || windowState.getState().isCollapsed) return 'cancel'
+    const request = parseTaskPanel(input, event.sender.getZoomFactor())
+    // The renderer fallback also puts the checkmark after the status label.
+    // Electron's checkbox menu always puts it before the label.
+    return (await windowShape?.showPanel(request)) ?? null
+  })
+
+  secureHandle('window:setToast', (event, toast: unknown) => {
+    if (!windowShape || !windowState) return false
+    if (toast === null) return windowShape.setToast(null)
+    if (!isToast(toast) || windowState.getState().isCollapsed) return false
+    return windowShape.setToast(toast, event.sender.getZoomFactor())
+  })
+
+  secureHandle('window:setControlGlass', (event, rects: unknown) => {
+    if (!windowShape?.liquidGlass || !windowState) return false
+    if (!Array.isArray(rects) || rects.length > 4) throw new Error('Invalid control count')
+    const zoom = event.sender.getZoomFactor()
+    return windowShape.setControlGlass(
+      windowState.getState().isCollapsed ? [] : rects.map((rect) => glassBounds(rect, zoom))
+    )
+  })
+
+  secureHandle('window:setTabGlass', (event, rect: unknown, animate: unknown) => {
+    // The AppKit tab lens also works with the system material on macOS 13–15.
+    if (!windowShape || !windowState) return false
+    if (rect === null || windowState.getState().isCollapsed) {
+      windowShape.setTabGlass(null)
+      return false
+    }
+    return windowShape.setTabGlass(
+      glassBounds(rect, event.sender.getZoomFactor()),
+      animate === true
+    )
+  })
+
   // 获取窗口状态
   secureHandle('window:getState', () => {
     if (!windowState) throw new Error('Window is closed')
-    // The renderer skips its drawn glass when the system Liquid Glass backs the face.
-    return { ...windowState.getState(), liquidGlass: windowShape?.liquidGlass ?? false }
+    return {
+      ...windowState.getState(),
+      liquidGlass: windowShape?.liquidGlass ?? false,
+      nativeOrb: windowShape?.nativeOrb ?? false
+    }
   })
 
   // Explicit desired state avoids toggle races and supports reduced motion.
-  secureHandle('window:setCollapsed', (_event, collapsed: unknown, options: unknown) => {
+  secureHandle('window:setCollapsed', async (_event, collapsed: unknown, options: unknown) => {
     const request = parseCollapseRequest(collapsed, options)
     if (!windowState) throw new Error('Window is closed')
-    return windowState.setCollapsed(request.collapsed, request.animate)
+    const isCollapsed = await windowState.setCollapsed(request.collapsed, request.animate)
+    return { isCollapsed, nativeOrb: windowShape?.nativeOrb ?? false }
+  })
+
+  secureHandle('window:orbFeedback', (_event, state: unknown) => {
+    if (state !== 'idle' && state !== 'hover' && state !== 'pressed') return false
+    return windowShape?.orbFeedback(state === 'pressed' ? 2 : state === 'hover' ? 1 : 0) ?? false
   })
 
   // 拖动收起后的圆（圆本身是按钮，不能用 -webkit-app-region: drag）
@@ -500,14 +585,15 @@ function setupIPC(): void {
   /**
    * 清除设置
    */
-  secureHandle('settings:clear', (): { success: boolean } => {
+  const clearSettings = (): { success: boolean } => {
     store.set('encryptedToken', null)
     store.set('databaseId', null)
     store.set('databaseUrl', null)
     store.set('dataSourceId', null)
     store.set('fieldMapping', null)
     return { success: true }
-  })
+  }
+  secureHandle('settings:clear', clearSettings)
 
   /**
    * 获取解密后的 token（内部辅助函数，不暴露给 renderer）
@@ -532,227 +618,244 @@ function setupIPC(): void {
    * 测试连接（Save & Verify）
    * 验证 token 和 databaseUrl，获取 dataSourceId 和属性数量
    */
-  secureHandle(
-    'notion:testConnection',
-    async (
-      _event,
-      data: unknown
-    ): Promise<{
-      success: boolean
-      databaseId?: string
-      dataSourceId?: string
-      propertyCount?: number
-      error?: NotionError
-    }> => {
-      if (!isValidSettingsInput(data)) {
-        return {
-          success: false,
-          error: {
-            code: 'invalid_settings',
-            message: 'Invalid connection settings',
-            userMessage: 'Enter a valid Notion token and database URL'
-          }
-        }
-      }
-
-      // 解析 databaseId
-      const databaseId = parseDatabaseId(data.databaseUrl)
-      if (!databaseId) {
-        return {
-          success: false,
-          error: {
-            code: 'invalid_url',
-            message: 'Cannot parse database ID',
-            userMessage: 'Cannot parse Database ID, please check URL format'
-          }
-        }
-      }
-
-      try {
-        const service = getNotionService(data.token)
-        const result = await service.getDatabaseAndDataSources(databaseId)
-
-        if (!result.success) {
-          return { success: false, error: result.error }
-        }
-
-        if (!result.defaultDataSourceId) {
-          return {
-            success: false,
-            error: {
-              code: 'no_data_source',
-              message: 'No data source found',
-              userMessage: 'No Data Source found in Database, please ensure Database has data'
-            }
-          }
-        }
-
-        // 保存配置
-        if (!safeStorage.isEncryptionAvailable()) {
-          return {
-            success: false,
-            error: {
-              code: 'secure_storage_unavailable',
-              message: 'Secure token storage is unavailable',
-              userMessage: 'macOS secure storage is unavailable; the token was not saved'
-            }
-          }
-        }
-        const encrypted = safeStorage.encryptString(data.token)
-        store.set('encryptedToken', encrypted.toString('base64'))
-        store.set('databaseId', databaseId)
-        store.set('databaseUrl', data.databaseUrl)
-        store.set('dataSourceId', result.defaultDataSourceId)
-
-        // 检查现有映射是否需要失效
-        const existingMapping = store.get('fieldMapping')
-        if (
-          existingMapping?.boundDataSourceId &&
-          existingMapping.boundDataSourceId !== result.defaultDataSourceId
-        ) {
-          // DataSource 变化，清空映射
-          store.set('fieldMapping', null)
-        }
-
-        return {
-          success: true,
-          databaseId,
-          dataSourceId: result.defaultDataSourceId,
-          propertyCount: result.properties?.length || 0
-        }
-      } catch (error) {
-        return {
-          success: false,
-          error: {
-            code: 'unknown',
-            message: String(error),
-            userMessage: 'Connection test failed: ' + String(error)
-          }
+  const verifyConnection = async (
+    data: unknown
+  ): Promise<{
+    success: boolean
+    databaseId?: string
+    dataSourceId?: string
+    propertyCount?: number
+    error?: NotionError
+  }> => {
+    if (!isValidSettingsInput(data)) {
+      return {
+        success: false,
+        error: {
+          code: 'invalid_settings',
+          message: 'Invalid connection settings',
+          userMessage: 'Enter a valid Notion token and database URL'
         }
       }
     }
-  )
+
+    // 解析 databaseId
+    const databaseId = parseDatabaseId(data.databaseUrl)
+    if (!databaseId) {
+      return {
+        success: false,
+        error: {
+          code: 'invalid_url',
+          message: 'Cannot parse database ID',
+          userMessage: 'Cannot parse Database ID, please check URL format'
+        }
+      }
+    }
+
+    try {
+      const service = getNotionService(data.token)
+      const result = await service.getDatabaseAndDataSources(databaseId)
+
+      if (!result.success) {
+        return { success: false, error: result.error }
+      }
+
+      if (!result.defaultDataSourceId) {
+        return {
+          success: false,
+          error: {
+            code: 'no_data_source',
+            message: 'No data source found',
+            userMessage: 'No Data Source found in Database, please ensure Database has data'
+          }
+        }
+      }
+
+      // 保存配置
+      if (!safeStorage.isEncryptionAvailable()) {
+        return {
+          success: false,
+          error: {
+            code: 'secure_storage_unavailable',
+            message: 'Secure token storage is unavailable',
+            userMessage: 'macOS secure storage is unavailable; the token was not saved'
+          }
+        }
+      }
+      const encrypted = safeStorage.encryptString(data.token)
+      store.set('encryptedToken', encrypted.toString('base64'))
+      store.set('databaseId', databaseId)
+      store.set('databaseUrl', data.databaseUrl)
+      store.set('dataSourceId', result.defaultDataSourceId)
+
+      // 检查现有映射是否需要失效
+      const existingMapping = store.get('fieldMapping')
+      if (
+        existingMapping?.boundDataSourceId &&
+        existingMapping.boundDataSourceId !== result.defaultDataSourceId
+      ) {
+        // DataSource 变化，清空映射
+        store.set('fieldMapping', null)
+      }
+
+      return {
+        success: true,
+        databaseId,
+        dataSourceId: result.defaultDataSourceId,
+        propertyCount: result.properties?.length || 0
+      }
+    } catch (error) {
+      return {
+        success: false,
+        error: {
+          code: 'unknown',
+          message: String(error),
+          userMessage: 'Connection test failed: ' + String(error)
+        }
+      }
+    }
+  }
+  secureHandle('notion:testConnection', (_event, data: unknown) => verifyConnection(data))
 
   /**
    * 获取 Schema（用于字段映射）
    * 使用 dataSources.retrieve 获取 schema.properties
    */
-  secureHandle(
-    'notion:getSchema',
-    async (): Promise<{
-      success: boolean
-      dataSourceId?: string
-      properties?: PropertySchema[]
-      error?: NotionError
-    }> => {
-      const token = getDecryptedToken()
-      const databaseId = store.get('databaseId')
-      let dataSourceId = store.get('dataSourceId')
+  const getSchema = async (): Promise<{
+    success: boolean
+    dataSourceId?: string
+    properties?: PropertySchema[]
+    error?: NotionError
+  }> => {
+    const token = getDecryptedToken()
+    const databaseId = store.get('databaseId')
+    let dataSourceId = store.get('dataSourceId')
 
-      if (!token || !databaseId) {
-        return {
-          success: false,
-          error: {
-            code: 'not_configured',
-            message: 'Not configured',
-            userMessage: 'Please Save & Verify in Connection first'
-          }
-        }
-      }
-
-      try {
-        const service = getNotionService(token)
-
-        // 若无 dataSourceId，先通过 databases.retrieve 获取
-        if (!dataSourceId) {
-          const dbResult = await service.getDatabaseAndDataSources(databaseId)
-          if (!dbResult.success || !dbResult.defaultDataSourceId) {
-            return {
-              success: false,
-              error: dbResult.error || {
-                code: 'no_data_source',
-                message: 'No data source found',
-                userMessage: 'Please Save & Verify in Connection first'
-              }
-            }
-          }
-          dataSourceId = dbResult.defaultDataSourceId
-          store.set('dataSourceId', dataSourceId)
-        }
-
-        // 使用 dataSources.retrieve 获取 schema.properties
-        const result = await service.getDataSourceSchema(dataSourceId)
-
-        if (result.success && result.properties) {
-          return {
-            success: true,
-            dataSourceId,
-            properties: result.properties
-          }
-        } else {
-          return {
-            success: false,
-            error: result.error || {
-              code: 'no_properties',
-              message: 'No properties found',
-              userMessage: 'Failed to load database schema'
-            }
-          }
-        }
-      } catch (error) {
-        return {
-          success: false,
-          error: {
-            code: 'unknown',
-            message: String(error),
-            userMessage: 'Error loading database schema'
-          }
+    if (!token || !databaseId) {
+      return {
+        success: false,
+        error: {
+          code: 'not_configured',
+          message: 'Not configured',
+          userMessage: 'Please Save & Verify in Connection first'
         }
       }
     }
-  )
+
+    try {
+      const service = getNotionService(token)
+
+      // 若无 dataSourceId，先通过 databases.retrieve 获取
+      if (!dataSourceId) {
+        const dbResult = await service.getDatabaseAndDataSources(databaseId)
+        if (!dbResult.success || !dbResult.defaultDataSourceId) {
+          return {
+            success: false,
+            error: dbResult.error || {
+              code: 'no_data_source',
+              message: 'No data source found',
+              userMessage: 'Please Save & Verify in Connection first'
+            }
+          }
+        }
+        dataSourceId = dbResult.defaultDataSourceId
+        store.set('dataSourceId', dataSourceId)
+      }
+
+      // 使用 dataSources.retrieve 获取 schema.properties
+      const result = await service.getDataSourceSchema(dataSourceId)
+
+      if (result.success && result.properties) {
+        return {
+          success: true,
+          dataSourceId,
+          properties: result.properties
+        }
+      } else {
+        return {
+          success: false,
+          error: result.error || {
+            code: 'no_properties',
+            message: 'No properties found',
+            userMessage: 'Failed to load database schema'
+          }
+        }
+      }
+    } catch (error) {
+      return {
+        success: false,
+        error: {
+          code: 'unknown',
+          message: String(error),
+          userMessage: 'Error loading database schema'
+        }
+      }
+    }
+  }
+  secureHandle('notion:getSchema', getSchema)
 
   /**
    * 保存字段映射（通过 notionAPI）
    */
-  secureHandle(
-    'notion:saveFieldMapping',
-    async (_event, mapping: unknown): Promise<{ success: boolean; error?: string }> => {
-      try {
-        if (!isValidFieldMapping(mapping)) {
-          return { success: false, error: 'Select a Text, Status, and Date field' }
-        }
-        const token = getDecryptedToken()
-        const dataSourceId = store.get('dataSourceId')
-        if (!token || !dataSourceId) {
-          return { success: false, error: 'Save and verify the connection first' }
-        }
-
-        const schemaResult = await getNotionService(token).getDataSourceSchema(dataSourceId)
-        if (!schemaResult.success || !schemaResult.properties) {
-          return {
-            success: false,
-            error: schemaResult.error?.userMessage || 'Unable to verify the current database schema'
-          }
-        }
-        if (!isFieldMappingCompatible(mapping, schemaResult.properties)) {
-          return {
-            success: false,
-            error: 'The selected fields no longer match the required Text, Status, and Date types'
-          }
-        }
-
-        const boundMapping: FieldMapping = {
-          ...mapping,
-          boundDataSourceId: dataSourceId
-        }
-        store.set('fieldMapping', boundMapping)
-        return { success: true }
-      } catch (error) {
-        return { success: false, error: String(error) }
+  const saveMapping = async (mapping: unknown): Promise<{ success: boolean; error?: string }> => {
+    try {
+      if (!isValidFieldMapping(mapping)) {
+        return { success: false, error: 'Select a Text, Status, and Date field' }
       }
+      const token = getDecryptedToken()
+      const dataSourceId = store.get('dataSourceId')
+      if (!token || !dataSourceId) {
+        return { success: false, error: 'Save and verify the connection first' }
+      }
+
+      const schemaResult = await getNotionService(token).getDataSourceSchema(dataSourceId)
+      if (!schemaResult.success || !schemaResult.properties) {
+        return {
+          success: false,
+          error: schemaResult.error?.userMessage || 'Unable to verify the current database schema'
+        }
+      }
+      if (!isFieldMappingCompatible(mapping, schemaResult.properties)) {
+        return {
+          success: false,
+          error: 'The selected fields no longer match the required Text, Status, and Date types'
+        }
+      }
+
+      const boundMapping: FieldMapping = {
+        ...mapping,
+        boundDataSourceId: dataSourceId
+      }
+      store.set('fieldMapping', boundMapping)
+      return { success: true }
+    } catch (error) {
+      return { success: false, error: String(error) }
     }
-  )
+  }
+  secureHandle('notion:saveFieldMapping', (_event, mapping: unknown) => saveMapping(mapping))
+
+  secureHandle('settings:openNative', () => {
+    if (!windowShape || !windowState || windowState.getState().isCollapsed) return 'unavailable'
+    return showNativeSettings(
+      windowShape,
+      {
+        configured: getDecryptedToken() !== null,
+        url: store.get('databaseUrl') ?? ''
+      },
+      {
+        verify: verifyConnection,
+        schema: getSchema,
+        selection: (properties) =>
+          store.get('fieldMapping') ??
+          autoDetectFieldMapping(properties, store.get('dataSourceId')),
+        save: saveMapping,
+        disconnect: clearSettings,
+        setDarkMode: (enabled) => {
+          store.set('darkMode', enabled)
+          nativeTheme.themeSource = enabled ? 'dark' : 'light'
+        }
+      }
+    )
+  })
 
   /**
    * 查询任务列表

@@ -1,5 +1,8 @@
+import type { TaskPanelRequest } from '../shared/taskPanel'
+import type { Toast } from '../shared/toast'
 import { app, type BrowserWindow } from 'electron'
 import { join } from 'path'
+import type { WindowBounds } from '../shared/windowState'
 import {
   WINDOW_CORNER,
   WINDOW_MORPH,
@@ -9,9 +12,12 @@ import {
   type SquircleMask
 } from '../shared/squircle'
 
-// NSGlassEffectView.Style: 0 regular, 1 clear. Regular keeps the face readable over dark
-// desktops; clear lets dark backgrounds swallow the black linework.
-const FACE_GLASS_STYLE = 0
+import ink from '../renderer/src/assets/nopin-ink.svg?raw'
+import nose from '../renderer/src/assets/nopin-nose.svg?raw'
+import apple from '../renderer/src/assets/nopin-apple.svg?raw'
+
+// Only bundled artwork crosses this bridge. No renderer-supplied paths or SVG.
+const orb = JSON.stringify({ ...collapsedFace(WINDOW_MORPH.diameter), ink, nose, apple })
 
 type MaskFrame = Pick<SquircleMask, 'ops' | 'width' | 'height' | 'insets'>
 
@@ -19,14 +25,12 @@ interface WindowShapeAddon {
   applyMask(handle: Buffer, mask: MaskFrame, clipContent: boolean): boolean
   morphMask(handle: Buffer, frames: MaskFrame[], smallSide: number, largeSide: number): boolean
   setMaterial(handle: Buffer, material: string): boolean
-  setLiquidGlass?(
-    handle: Buffer,
-    visible: boolean,
-    x: number,
-    y: number,
-    size: number,
-    style: number
-  ): boolean
+  setOrb?(handle: Buffer, artwork?: string): boolean
+  orbFeedback?(handle: Buffer, state: number): boolean
+  taskPanel?(handle: Buffer, json?: string, callback?: (value: string | null) => void): boolean
+  setControlGlass?(handle: Buffer, bounds: WindowBounds[]): boolean
+  setToast?(handle: Buffer, json?: string): boolean
+  setTabGlass?(handle: Buffer, bounds: WindowBounds | null, animate: boolean): boolean
   liquidGlassAvailable?(): boolean
   animateFrame(
     handle: Buffer,
@@ -59,8 +63,17 @@ export interface WindowShape {
   setMaterial(material: string): boolean
   /** The system Liquid Glass (macOS 26+) is available for the collapsed face. */
   readonly liquidGlass: boolean
-  /** Shows or hides the system Liquid Glass behind the collapsed face. */
+  /** True only while the native artwork and material are both installed. */
+  readonly nativeOrb: boolean
+  orbFeedback(state: number): boolean
   setFaceGlass(visible: boolean): boolean
+  openSettings(initial: object, onEvent: (raw: string | null) => void): boolean
+  updateSettings(data: object): boolean
+  showPanel(request: TaskPanelRequest): Promise<string | null>
+  dismissPanel(): void
+  setToast(toast: Toast | null, zoom?: number): boolean
+  setControlGlass(bounds: WindowBounds[]): boolean
+  setTabGlass(bounds: WindowBounds | null, animate?: boolean): boolean
 }
 
 /**
@@ -96,7 +109,7 @@ const frame = ({ ops, width, height, insets }: SquircleMask): MaskFrame => ({
 /**
  * The expanded window clips the glass and the web contents with one native mask, so no CSS
  * outline can drift from it. The collapsed window clips only the glass to the face's circle,
- * leaving the web artwork (the apple) free to break out of it.
+ * leaving room for the apple above the glass.
  */
 export function createWindowShape(
   window: BrowserWindow,
@@ -147,20 +160,77 @@ export function createWindowShape(
   const setMaterial: WindowShape['setMaterial'] = (material) =>
     call('set window material', (handle) => addon.setMaterial(handle, material))
 
-  const face = collapsedFace(WINDOW_MORPH.diameter).glass
   const liquidGlass = addon.liquidGlassAvailable?.() === true
-  const setFaceGlass: WindowShape['setFaceGlass'] = (visible) =>
-    liquidGlass &&
-    call('set liquid glass', (handle) =>
-      addon.setLiquidGlass!(
-        handle,
-        visible,
-        face.cx - face.r,
-        face.cy - face.r,
-        face.r * 2,
-        FACE_GLASS_STYLE
+  let nativeOrb = false
+  const setFaceGlass: WindowShape['setFaceGlass'] = (visible) => {
+    const installed = call('update collapsed face', (handle) =>
+      visible ? !!addon.setOrb?.(handle, orb) : !!addon.setOrb?.(handle)
+    )
+    nativeOrb = visible && installed
+    return installed
+  }
+  const orbFeedback: WindowShape['orbFeedback'] = (state) =>
+    nativeOrb && call('animate collapsed face', (handle) => !!addon.orbFeedback?.(handle, state))
+
+  const openSettings: WindowShape['openSettings'] = (initial, onEvent) =>
+    call(
+      'open settings',
+      (handle) =>
+        addon.taskPanel?.(handle, JSON.stringify({ kind: 'settings', ...initial }), onEvent) ??
+        false
+    )
+  const updateSettings: WindowShape['updateSettings'] = (data) =>
+    call('update settings', (handle) => addon.taskPanel?.(handle, JSON.stringify(data)) ?? false)
+
+  const showPanel: WindowShape['showPanel'] = (request) =>
+    new Promise((resolve) => {
+      const started = call(
+        'present task panel',
+        (handle) => addon.taskPanel?.(handle, JSON.stringify(request), resolve) ?? false
       )
+      if (!started) resolve(null)
+    })
+
+  const dismissPanel = (): void => {
+    call('dismiss task panel', (handle) => addon.taskPanel?.(handle) ?? false)
+  }
+
+  const setToast: WindowShape['setToast'] = (toast, zoom = 1) =>
+    call('update toast', (handle) =>
+      toast
+        ? !!addon.setToast?.(
+            handle,
+            JSON.stringify({ message: toast.message, type: toast.type, zoom })
+          )
+        : !!addon.setToast?.(handle)
     )
 
-  return set(initial) ? { set, morph, animate, setMaterial, liquidGlass, setFaceGlass } : null
+  const setControlGlass: WindowShape['setControlGlass'] = (bounds) =>
+    liquidGlass &&
+    call('position control glass', (handle) => addon.setControlGlass?.(handle, bounds) ?? false)
+
+  const setTabGlass: WindowShape['setTabGlass'] = (bounds, animate = false) =>
+    call('position tab glass', (handle) => addon.setTabGlass?.(handle, bounds, animate) ?? false)
+
+  return set(initial)
+    ? {
+        set,
+        morph,
+        animate,
+        setMaterial,
+        liquidGlass,
+        get nativeOrb() {
+          return nativeOrb
+        },
+        orbFeedback,
+        setFaceGlass,
+        setTabGlass,
+        setToast,
+        setControlGlass,
+        openSettings,
+        updateSettings,
+        showPanel,
+        dismissPanel
+      }
+    : null
 }

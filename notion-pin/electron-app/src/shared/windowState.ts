@@ -27,3 +27,17 @@ export function parseCollapseRequest(
 
   return { collapsed, animate: (options as WindowTransitionOptions | undefined)?.animate ?? true }
 }
+
+// Renderer coordinates are CSS pixels. AppKit uses points regardless of Retina scale.
+export function glassBounds(input: unknown, zoom: number): WindowBounds {
+  if (!input || typeof input !== 'object') throw new Error('Invalid glass bounds')
+  const { x, y, width, height } = input as WindowBounds
+  if (
+    ![x, y, width, height].every((n) => Number.isFinite(n) && Math.abs(n) <= 16384) ||
+    width <= 0 ||
+    height <= 0 ||
+    height > 256
+  )
+    throw new Error('Invalid glass bounds')
+  return { x: x * zoom, y: y * zoom, width: width * zoom, height: height * zoom }
+}

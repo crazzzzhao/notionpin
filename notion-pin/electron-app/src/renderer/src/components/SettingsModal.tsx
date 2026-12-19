@@ -1,20 +1,9 @@
-import { useState, useEffect, useCallback, useId } from 'react'
+import { presentPanel } from '@/lib/taskPanel'
+import { useState, useEffect, useCallback, useId, useLayoutEffect, useRef } from 'react'
 import { z } from 'zod'
 import { Button } from '@/components/ui/button'
 import { AnimatedTabs } from '@/components/ui/tabs'
-import {
-  X,
-  ChevronDown,
-  AlertCircle,
-  Eye,
-  EyeOff,
-  Copy,
-  Check,
-  Unlink,
-  Type,
-  Loader,
-  Calendar
-} from 'lucide-react'
+import { SFSymbol } from '@/components/ui/sf-symbol'
 import type { FieldMapping, PropertySchema } from '../../../preload'
 import { isFieldMappingCompatible, parseDatabaseId } from '../../../shared/validation'
 
@@ -30,7 +19,7 @@ const settingsSchema = z.object({
 
 // Keep Connection inputs on the same surface as the Field Mapping selects.
 const fieldControlClassName =
-  'w-full h-10 ps-3 text-[13px] border border-input rounded-xl bg-popover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring'
+  'w-full h-10 ps-3 text-[13px] border border-input rounded-xl glass-field'
 
 // ========== 字段映射选择器 ==========
 // 选项显示格式：字段名 · Title/Text | 字段名 · Status | 字段名 · Date
@@ -60,7 +49,7 @@ function FieldSelect({
   const filteredOptions = options.filter((p) => filterTypes.includes(p.type))
 
   return (
-    <div className="space-y-2">
+    <div className="settings-field flex flex-col gap-2">
       <label
         htmlFor={id}
         className="flex items-center gap-1 text-xs font-medium text-muted-foreground"
@@ -82,9 +71,9 @@ function FieldSelect({
             </option>
           ))}
         </select>
-        <ChevronDown
-          aria-hidden="true"
-          className="absolute end-3 top-1/2 -translate-y-1/2 h-4 w-4 text-muted-foreground pointer-events-none"
+        <SFSymbol
+          name="chevron.down"
+          className="absolute end-3 top-1/2 -translate-y-1/2 text-muted-foreground"
         />
       </div>
       {filteredOptions.length === 0 && (
@@ -134,11 +123,37 @@ export function SettingsModal({
   // Token 可见性和复制状态
   const [isTokenVisible, setIsTokenVisible] = useState(false)
   const [isTokenCopied, setIsTokenCopied] = useState(false)
-  const [isTokenHovered, setIsTokenHovered] = useState(false)
+  const dialog = useRef<HTMLDialogElement>(null)
+  const tokenField = useRef<HTMLInputElement>(null)
+  const urlField = useRef<HTMLInputElement>(null)
+  const disconnect = useRef<HTMLButtonElement>(null)
+  const confirmCancel = useRef<HTMLButtonElement>(null)
 
   // Disconnect 确认对话框状态
   const [showDisconnectConfirm, setShowDisconnectConfirm] = useState(false)
   const [isDisconnecting, setIsDisconnecting] = useState(false)
+
+  useLayoutEffect(() => {
+    const sheet = dialog.current
+    if (!isOpen || !sheet) return
+    // Remember the opener even if React removes the dialog before close().
+    const opener = document.activeElement
+    sheet.showModal()
+    tokenField.current?.focus({ preventScroll: true })
+    return () => {
+      sheet.close()
+      if (opener instanceof HTMLElement && opener.isConnected) opener.focus({ preventScroll: true })
+    }
+  }, [isOpen])
+
+  useLayoutEffect(() => {
+    if (showDisconnectConfirm) confirmCancel.current?.focus()
+  }, [showDisconnectConfirm])
+
+  useLayoutEffect(() => {
+    if (errors.token) tokenField.current?.focus()
+    else if (errors.databaseUrl) urlField.current?.focus()
+  }, [errors])
 
   // 字段映射状态 - 使用 textPropertyId, statusPropertyId, timePropertyId
   const [fieldMapping, setFieldMapping] = useState<FieldMapping>({
@@ -239,11 +254,19 @@ export function SettingsModal({
     }
   }, [onDisconnected, onClose])
 
-  // 当 modal 打开且 initialTab 变化时，同步 activeTab（必须在 return 之前）
+  const [confirming, setConfirming] = useState(false)
+  const confirmDisconnect = async (button: HTMLButtonElement): Promise<void> => {
+    if (confirming || isDisconnecting) return
+    setConfirming(true)
+    const result = await presentPanel(button, { kind: 'disconnect' })
+    setConfirming(false)
+    if (result === null) setShowDisconnectConfirm(true)
+    if (result === 'disconnect') await handleDisconnect()
+  }
+
+  // Reset while closed so the initial field exists when showModal restores focus.
   useEffect(() => {
-    if (isOpen && initialTab) {
-      setActiveTab(initialTab)
-    }
+    setActiveTab(initialTab)
   }, [isOpen, initialTab])
 
   // Connection: Save
@@ -320,9 +343,15 @@ export function SettingsModal({
   }
 
   const handleCancel = (): void => {
+    if (isSaving || isDisconnecting) return
     setToken('')
     setErrors({})
     onClose()
+  }
+
+  const cancelDisconnect = (): void => {
+    setShowDisconnectConfirm(false)
+    requestAnimationFrame(() => disconnect.current?.focus({ preventScroll: true }))
   }
 
   if (!isOpen) return null
@@ -334,30 +363,26 @@ export function SettingsModal({
 
   const contentPanel = (
     <div
-      className="settings-panel relative rounded-2xl overflow-hidden flex flex-col animate-in fade-in-0 zoom-in-95 duration-200 w-[290px]"
-      style={{
-        background: 'rgba(255, 255, 255, 0.95)',
-        backdropFilter: 'blur(50px)',
-        WebkitBackdropFilter: 'blur(50px)',
-        border: '0.5px solid rgba(255, 255, 255, 0.5)',
-        boxShadow: '0 8px 32px rgba(0, 0, 0, 0.15)'
-      }}
+      className="settings-panel relative rounded-2xl overflow-hidden flex flex-col animate-in fade-in-0 zoom-in-95 duration-200 w-[336px]"
       onClick={(e) => e.stopPropagation()}
       onPointerDown={(e) => e.stopPropagation()}
     >
       {/* Scroll the entire content region at high zoom; actions stay outside it. */}
-      <div className="settings-scroll min-h-0 overflow-y-auto overscroll-contain">
-        <div className="settings-header flex items-center justify-between gap-3 px-5 py-4">
+      <div
+        inert={showDisconnectConfirm}
+        className="settings-scroll min-h-0 overflow-y-auto overscroll-contain"
+      >
+        <div className="settings-header flex items-center justify-between gap-3 px-5 pt-4 pb-3">
           <h2 className="min-w-0 wrap-anywhere text-[15px] font-semibold text-foreground">
             Settings
           </h2>
           <button
             onClick={handleCancel}
-            className="w-7 h-7 shrink-0 rounded-lg flex items-center justify-center hover:opacity-80 transition-opacity"
-            style={{ background: 'rgba(255,255,255,0.25)' }}
+            disabled={isSaving}
+            className="glass-circle size-7 shrink-0 rounded-full flex items-center justify-center"
             aria-label="Close"
           >
-            <X className="h-3.5 w-3.5 text-muted-foreground" />
+            <SFSymbol name="xmark" className="text-muted-foreground" />
           </button>
         </div>
 
@@ -365,35 +390,35 @@ export function SettingsModal({
         <div className="settings-tabs px-5">
           <AnimatedTabs
             tabs={tabs}
+            containerClassName="gap-2 p-0"
             activeValue={activeTab}
             onTabChange={(v) => setActiveTab(v as TabValue)}
           />
         </div>
 
-        {/* 8px within a field, 24px between groups; avoid stacked footer padding. */}
-        <div className="settings-body space-y-6 px-5 pt-5 pb-2 wrap-anywhere">
+        {/* Keep related labels and hints closer than separate form groups. */}
+        <div className="settings-body space-y-4 px-5 pt-5 pb-1 wrap-anywhere">
           {errors.general && (
-            <div className="p-3 rounded-xl bg-destructive/10 text-destructive text-sm">
+            <div role="alert" className="p-3 rounded-xl bg-destructive/10 text-destructive text-sm">
               {errors.general}
             </div>
           )}
 
           {activeTab === 'connection' && (
             <>
-              <div className="space-y-2">
+              <div className="settings-field flex flex-col gap-2">
                 <label
                   htmlFor="notion-token"
                   className="block text-xs font-medium text-muted-foreground"
                 >
                   Notion Token
                 </label>
-                <div
-                  className="relative"
-                  onMouseEnter={() => setIsTokenHovered(true)}
-                  onMouseLeave={() => setIsTokenHovered(false)}
-                >
+                <div className="relative">
                   <input
                     id="notion-token"
+                    ref={tokenField}
+                    aria-invalid={!!errors.token}
+                    aria-describedby={errors.token ? 'token-error' : undefined}
                     type={isTokenVisible ? 'text' : 'password'}
                     value={token}
                     onChange={(e) => setToken(e.target.value)}
@@ -405,18 +430,17 @@ export function SettingsModal({
                   />
                   {/* Icons Wrapper - 设计稿: gap 4 */}
                   <div className="absolute end-2 top-1/2 -translate-y-1/2 flex items-center gap-1">
-                    {/* 复制按钮 - hover 时显示 */}
-                    {token && isTokenHovered && (
+                    {token && (
                       <button
                         type="button"
                         onClick={handleCopyToken}
-                        className="p-1 rounded hover:bg-black/5 transition-colors"
+                        className="p-1 rounded-full hover:bg-black/5 transition-colors"
                         title={isTokenCopied ? 'Token copied' : 'Copy token'}
                       >
                         {isTokenCopied ? (
-                          <Check className="h-4 w-4 text-green-600" />
+                          <SFSymbol name="checkmark" className="text-green-600" />
                         ) : (
-                          <Copy className="h-4 w-4 text-muted-foreground" />
+                          <SFSymbol name="doc.on.doc" className="text-muted-foreground" />
                         )}
                       </button>
                     )}
@@ -424,24 +448,28 @@ export function SettingsModal({
                     <button
                       type="button"
                       onClick={() => setIsTokenVisible(!isTokenVisible)}
-                      className="p-1 rounded hover:bg-black/5 transition-colors"
+                      className="p-1 rounded-full hover:bg-black/5 transition-colors"
                       title={isTokenVisible ? 'Hide token' : 'Show token'}
                     >
                       {isTokenVisible ? (
-                        <EyeOff className="h-4 w-4 text-muted-foreground" />
+                        <SFSymbol name="eye.slash" className="text-muted-foreground" />
                       ) : (
-                        <Eye className="h-4 w-4 text-muted-foreground" />
+                        <SFSymbol name="eye" className="text-muted-foreground" />
                       )}
                     </button>
                   </div>
                 </div>
-                {errors.token && <p className="text-xs text-destructive">{errors.token}</p>}
+                {errors.token && (
+                  <p id="token-error" role="alert" className="text-xs text-destructive">
+                    {errors.token}
+                  </p>
+                )}
                 <p className="text-[11px] text-muted-foreground" style={{ opacity: 0.6 }}>
                   Internal Integration Token
                 </p>
               </div>
 
-              <div className="space-y-2">
+              <div className="settings-field flex flex-col gap-2">
                 <label
                   htmlFor="notion-database-url"
                   className="block text-xs font-medium text-muted-foreground"
@@ -450,6 +478,9 @@ export function SettingsModal({
                 </label>
                 <input
                   id="notion-database-url"
+                  ref={urlField}
+                  aria-invalid={!!errors.databaseUrl}
+                  aria-describedby={errors.databaseUrl ? 'url-error' : undefined}
                   type="text"
                   value={databaseUrl}
                   onChange={(e) => setDatabaseUrl(e.target.value)}
@@ -457,7 +488,9 @@ export function SettingsModal({
                   className={`${fieldControlClassName} pe-3`}
                 />
                 {errors.databaseUrl && (
-                  <p className="text-xs text-destructive">{errors.databaseUrl}</p>
+                  <p id="url-error" role="alert" className="text-xs text-destructive">
+                    {errors.databaseUrl}
+                  </p>
                 )}
                 {!databaseUrl && (
                   <p className="text-[11px] text-muted-foreground" style={{ opacity: 0.6 }}>
@@ -468,13 +501,16 @@ export function SettingsModal({
                   <div className="text-xs">
                     {parsedId ? (
                       <div className="flex items-center gap-1">
-                        <Check className="h-4 w-4 shrink-0 text-green-600" />
+                        <SFSymbol name="checkmark" className="text-green-600" />
                         <span className="text-green-600">
                           Database ID: {parsedId.slice(0, 8)}...
                         </span>
                       </div>
                     ) : (
-                      <span className="text-amber-600">⚠ Cannot parse Database ID</span>
+                      <span className="text-amber-600">
+                        <SFSymbol name="exclamationmark.triangle" className="align-middle" /> Cannot
+                        parse Database ID
+                      </span>
                     )}
                   </div>
                 )}
@@ -483,10 +519,10 @@ export function SettingsModal({
           )}
 
           {activeTab === 'field-mapping' && (
-            <div className="space-y-6">
+            <div className="space-y-4">
               {!dataSourceId ? (
                 <div className="flex items-center gap-2 p-3 rounded-lg bg-amber-500/10 border border-amber-500/20">
-                  <AlertCircle className="h-4 w-4 shrink-0 text-amber-600" />
+                  <SFSymbol name="exclamationmark.circle" className="text-amber-600" />
                   <p className="text-xs text-amber-700">Save & Verify in Connection first</p>
                 </div>
               ) : isLoadingSchema ? (
@@ -502,7 +538,7 @@ export function SettingsModal({
                 <>
                   <FieldSelect
                     label="Text"
-                    icon={<Type className="h-4 w-4 shrink-0" strokeWidth={1.5} />}
+                    icon={<SFSymbol name="textformat" />}
                     value={fieldMapping.textPropertyId}
                     options={schema}
                     filterTypes={['title', 'rich_text']}
@@ -511,7 +547,7 @@ export function SettingsModal({
                   />
                   <FieldSelect
                     label="Status"
-                    icon={<Loader className="h-4 w-4 shrink-0" strokeWidth={1.5} />}
+                    icon={<SFSymbol name="circle.dashed" />}
                     value={fieldMapping.statusPropertyId}
                     options={schema}
                     filterTypes={['status']}
@@ -520,7 +556,7 @@ export function SettingsModal({
                   />
                   <FieldSelect
                     label="Date"
-                    icon={<Calendar className="h-4 w-4 shrink-0" strokeWidth={1.5} />}
+                    icon={<SFSymbol name="calendar" />}
                     value={fieldMapping.timePropertyId}
                     options={schema}
                     filterTypes={['date']}
@@ -534,37 +570,35 @@ export function SettingsModal({
           {activeTab === 'connection' && isTokenConfigured && (
             <button
               type="button"
-              onClick={() => setShowDisconnectConfirm(true)}
+              disabled={confirming || isDisconnecting}
+              ref={disconnect}
+              onClick={(event) => void confirmDisconnect(event.currentTarget)}
               className="settings-disconnect flex min-h-8 w-full items-center justify-center gap-2 rounded-full border border-destructive/15 bg-destructive/5 px-3 py-1 text-center text-xs text-destructive hover:bg-destructive/10 transition-colors duration-150"
             >
-              <Unlink aria-hidden="true" className="h-4 w-4 shrink-0" />
+              <SFSymbol name="minus.circle" />
               Disconnect your Notion
             </button>
           )}
         </div>
       </div>
 
-      <div className="settings-actions flex flex-wrap justify-end gap-3 px-5 py-4 shrink-0">
+      <div
+        inert={showDisconnectConfirm}
+        className="settings-actions flex flex-wrap justify-end gap-3 px-5 py-4 shrink-0"
+      >
         <Button
           variant="outline"
           size="sm"
-          className="h-auto min-h-9 max-w-full px-[18px] rounded-full text-[13px] font-medium"
-          style={{
-            background: 'rgba(255,255,255,0.25)',
-            border: '0.5px solid rgba(255,255,255,0.5)'
-          }}
+          className="glass-action h-auto min-h-9 max-w-full px-[18px] rounded-full text-[13px] font-medium"
           onClick={handleCancel}
+          disabled={isSaving}
         >
           Cancel
         </Button>
         {activeTab === 'connection' && (
           <Button
             size="sm"
-            className="h-auto min-h-9 max-w-full px-[18px] rounded-full text-[13px] font-medium text-white"
-            style={{
-              background: '#007AFF',
-              boxShadow: '0 1px 3px rgba(0,122,255,0.3)'
-            }}
+            className="glass-action h-auto min-h-9 max-w-full px-[18px] rounded-full text-[13px] font-medium text-white glass-primary"
             onClick={handleVerify}
             disabled={isSaving}
           >
@@ -574,11 +608,7 @@ export function SettingsModal({
         {activeTab === 'field-mapping' && (
           <Button
             size="sm"
-            className="h-auto min-h-9 max-w-full px-[18px] rounded-full text-[13px] font-medium text-white"
-            style={{
-              background: '#007AFF',
-              boxShadow: '0 1px 3px rgba(0,122,255,0.3)'
-            }}
+            className="glass-action h-auto min-h-9 max-w-full px-[18px] rounded-full text-[13px] font-medium text-white glass-primary"
             onClick={handleSaveMapping}
             disabled={
               isSaving || isLoadingSchema || !isFieldMappingCompatible(fieldMapping, schema)
@@ -591,17 +621,8 @@ export function SettingsModal({
 
       {/* Token Copied Toast */}
       {isTokenCopied && (
-        <div
-          className="absolute bottom-20 inset-x-4 mx-auto w-fit max-w-[calc(100%_-_32px)] z-50 flex items-center gap-2 animate-in fade-in-0 slide-in-from-bottom-2"
-          style={{
-            padding: '8px 12px',
-            borderRadius: 8,
-            background: '#ffffff',
-            border: '1px solid #e5e5e5',
-            boxShadow: '0 4px 12px -1px rgba(0,0,0,0.1)'
-          }}
-        >
-          <Check className="h-4 w-4 text-green-600" />
+        <div className="glass-note absolute bottom-20 inset-x-4 mx-auto w-fit max-w-[calc(100%_-_32px)] z-50 flex items-center gap-2 animate-in fade-in-0 slide-in-from-bottom-2">
+          <SFSymbol name="checkmark" className="text-green-600" />
           <span className="min-w-0 wrap-anywhere text-xs text-muted-foreground">Token copied</span>
         </div>
       )}
@@ -611,18 +632,15 @@ export function SettingsModal({
         <div className="absolute inset-0 z-50 flex items-center justify-center">
           {/* 遮罩 */}
           <div
-            className="absolute inset-0 bg-black/20 animate-in fade-in-0 duration-150"
-            onClick={() => setShowDisconnectConfirm(false)}
+            className="glass-scrim absolute inset-0 animate-in fade-in-0 duration-150"
+            onClick={cancelDisconnect}
           />
           {/* 对话框 */}
           <div
+            role="alertdialog"
+            aria-modal="true"
+            aria-label="Disconnect Notion?"
             className="settings-confirm-panel relative z-10 flex flex-col w-[250px] max-w-[calc(100%_-_32px)] max-h-[calc(100%_-_32px)] rounded-xl animate-in fade-in-0 zoom-in-95 duration-150"
-            style={{
-              background: 'rgba(255, 255, 255, 0.98)',
-              backdropFilter: 'blur(20px)',
-              WebkitBackdropFilter: 'blur(20px)',
-              boxShadow: '0 8px 32px rgba(0, 0, 0, 0.2)'
-            }}
           >
             <div className="min-h-0 overflow-y-auto overscroll-contain p-4 pb-1 space-y-2 wrap-anywhere">
               <h3 className="text-[15px] font-semibold text-foreground">Disconnect Notion?</h3>
@@ -634,23 +652,16 @@ export function SettingsModal({
               <Button
                 variant="outline"
                 size="sm"
-                className="h-auto min-h-8 max-w-full px-3 rounded-full text-[13px] font-medium"
-                style={{
-                  background: 'rgba(255,255,255,0.5)',
-                  border: '0.5px solid rgba(0,0,0,0.1)'
-                }}
-                onClick={() => setShowDisconnectConfirm(false)}
+                className="glass-action h-auto min-h-8 max-w-full px-3 rounded-full text-[13px] font-medium"
+                ref={confirmCancel}
+                onClick={cancelDisconnect}
                 disabled={isDisconnecting}
               >
                 Cancel
               </Button>
               <Button
                 size="sm"
-                className="h-auto min-h-8 max-w-full px-3 rounded-full text-[13px] font-medium text-white"
-                style={{
-                  background: '#d44c47',
-                  boxShadow: '0 1px 3px rgba(212,76,71,0.3)'
-                }}
+                className="glass-action h-auto min-h-8 max-w-full px-3 rounded-full text-[13px] font-medium text-white glass-danger"
                 onClick={handleDisconnect}
                 disabled={isDisconnecting}
               >
@@ -664,19 +675,30 @@ export function SettingsModal({
   )
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center">
-      {/* Overlay - 与 AppModal 100% 一致的强模糊背景遮罩 */}
+    <dialog
+      ref={dialog}
+      aria-label="Settings"
+      className="fixed inset-0 m-0 size-full max-h-none max-w-none items-center justify-center bg-transparent p-0 text-inherit open:flex backdrop:bg-transparent"
+      onCancel={(event) => {
+        event.preventDefault()
+        if (isSaving || isDisconnecting) return
+        if (showDisconnectConfirm) cancelDisconnect()
+        else handleCancel()
+      }}
+      onKeyDown={(event) => {
+        if (event.key !== 'Enter' || event.nativeEvent.isComposing || event.repeat) return
+        if (event.target instanceof HTMLInputElement && !showDisconnectConfirm && !isSaving) {
+          event.preventDefault()
+          void handleVerify()
+        }
+      }}
+    >
       <div
-        className="absolute inset-0 animate-in fade-in-0 duration-200"
-        style={{
-          background: 'rgba(255, 255, 255, 0.6)',
-          backdropFilter: 'blur(40px)',
-          WebkitBackdropFilter: 'blur(40px)'
-        }}
+        className="glass-scrim absolute inset-0 animate-in fade-in-0 duration-200"
         onClick={handleCancel}
         onPointerDown={(e) => e.stopPropagation()}
       />
       {contentPanel}
-    </div>
+    </dialog>
   )
 }

@@ -1,6 +1,7 @@
+import { panelAnchor, presentPanel } from '@/lib/taskPanel'
 import { useCallback, useId, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Check, ChevronDown } from 'lucide-react'
+import { SFSymbol } from '@/components/ui/sf-symbol'
 import { getMenuPosition } from '../../../shared/menuPosition'
 
 export type StatusOptionWithColor = { value: string; label: string; bg: string; text: string }
@@ -134,20 +135,24 @@ function StatusMenu({
           className="flex min-h-8 w-full items-center gap-2 px-2 py-1 text-start text-xs hover:bg-muted focus-visible:bg-muted focus-visible:outline-offset-[-2px]"
         >
           <span
-            className="min-w-0 wrap-anywhere rounded px-1.5 py-0.5"
-            style={{ backgroundColor: option.bg, color: option.text }}
+            className="glass-status min-w-0 wrap-anywhere rounded-full px-2 py-0.5"
+            style={statusTint(option.bg, option.text)}
           >
             {option.label}
           </span>
-          <Check
-            aria-hidden="true"
-            className={`ms-auto h-3.5 w-3.5 shrink-0 ${value === option.value ? '' : 'invisible'}`}
+          <SFSymbol
+            name="checkmark"
+            className={`ms-auto ${value === option.value ? '' : 'invisible'}`}
           />
         </button>
       ))}
     </div>,
     document.body
   )
+}
+
+function statusTint(bg: string, color: string): React.CSSProperties {
+  return { '--status-tint': bg, '--status-ink': color } as React.CSSProperties
 }
 
 export function TaskStatusSelect({
@@ -164,11 +169,34 @@ export function TaskStatusSelect({
   const id = useId()
   const anchor = useRef<HTMLButtonElement>(null)
   const [open, setOpen] = useState(false)
+  const [nativeOpen, setNativeOpen] = useState(false)
   const [initialIndex, setInitialIndex] = useState(0)
   const close = useCallback((restoreFocus = false): void => {
     setOpen(false)
     if (restoreFocus) anchor.current?.focus({ preventScroll: true })
   }, [])
+
+  const show = async (index: number): Promise<void> => {
+    const button = anchor.current
+    if (!button || nativeOpen) return
+    if (open) return close()
+    setNativeOpen(true)
+    const result = await presentPanel(button, {
+      kind: 'status',
+      anchor: panelAnchor(button),
+      labels: options.map((option) => option.label),
+      colors: options.map((option) => option.text),
+      selected: options.findIndex((option) => option.value === value)
+    })
+    setNativeOpen(false)
+    if (result === null) {
+      setInitialIndex(index)
+      setOpen(true)
+    } else if (/^\d+$/.test(result)) {
+      const option = options[Number(result)]
+      if (option) onChange(option.value)
+    }
+  }
 
   return (
     <>
@@ -176,31 +204,29 @@ export function TaskStatusSelect({
         ref={anchor}
         type="button"
         aria-haspopup="menu"
-        aria-expanded={open}
+        aria-expanded={open || nativeOpen}
         aria-controls={open ? id : undefined}
         disabled={options.length === 0}
-        onClick={() => {
-          setInitialIndex(
+        onClick={() =>
+          void show(
             Math.max(
               0,
               options.findIndex((option) => option.value === value)
             )
           )
-          setOpen(!open)
-        }}
+        }
         onKeyDown={(event) => {
           if (options.length && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
             event.preventDefault()
-            setInitialIndex(event.key === 'ArrowDown' ? 0 : options.length - 1)
-            setOpen(true)
+            void show(event.key === 'ArrowDown' ? 0 : options.length - 1)
           }
         }}
-        className="flex h-6 min-w-0 max-w-full items-center gap-1 rounded-full px-2 text-xs font-medium transition-opacity duration-150 hover:opacity-80"
-        style={{ backgroundColor: style.bg, color: style.text }}
+        className="glass-status flex h-6 min-w-0 max-w-full items-center gap-1 rounded-full px-2 text-xs font-medium"
+        style={statusTint(style.bg, style.text)}
         title={`Click to change status: ${value || 'No status'}`}
       >
         <span className="truncate">{value || 'No status'}</span>
-        <ChevronDown aria-hidden="true" className="h-3 w-3 shrink-0" />
+        <SFSymbol name="chevron.down" className="mx-0.5 [--icon-size:12px]" />
       </button>
       {open && (
         <StatusMenu

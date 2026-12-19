@@ -3,6 +3,11 @@ productName: Nopin
 directories:
   buildResources: build
 files:
+  # Limit project files to compiled code, the native addon and its attribution.
+  # electron-builder adds package.json and production dependencies separately.
+  - 'out/**/*'
+  - 'resources/native/window_shape.node'
+  - 'resources/LiquidLensDemo-LICENSE.txt'
   # Exclude old releases and test output even when using a different output directory.
   - '!dist{,/**/*}'
   - '!**/.vscode/*'

@@ -1,14 +1,25 @@
+import type { SymbolImages } from './symbols'
+import type { TaskPanelRequest } from '../shared/taskPanel'
+import type { Toast } from '../shared/toast'
 import type { StatusFilterKey } from '../shared/statusFilters'
-import type { WindowTransitionOptions } from '../shared/windowState'
+import type { WindowBounds, WindowTransitionOptions } from '../shared/windowState'
 export type { StatusFilterKey } from '../shared/statusFilters'
 
 export interface WindowAPI {
+  readonly symbols?: Readonly<SymbolImages>
+  setToast?: (toast: Toast | null) => Promise<boolean>
+  openSettings?: () => Promise<'unavailable' | 'close' | 'saved' | 'disconnected'>
+  taskPanel?: (request: TaskPanelRequest) => Promise<string | null>
+  setControlGlass?: (rects: WindowBounds[]) => Promise<boolean>
+  setTabGlass?: (rect: WindowBounds | null, animate: boolean) => Promise<boolean>
   setCollapsed: (collapsed: boolean, options?: WindowTransitionOptions) => Promise<boolean>
+  orbFeedback?: (state: 'idle' | 'hover' | 'pressed') => Promise<boolean>
   getWindowState: () => Promise<{
     isCollapsed: boolean
     bounds: { x: number; y: number; width: number; height: number } | null
     expandedSize?: { width: number; height: number }
     liquidGlass?: boolean
+    nativeOrb?: boolean
   }>
   /** 拖动收起后的圆 */
   moveBy: (dx: number, dy: number) => Promise<void>

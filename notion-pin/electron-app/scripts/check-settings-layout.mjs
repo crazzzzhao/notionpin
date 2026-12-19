@@ -3,6 +3,75 @@ import { writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { waitForLayoutToSettle } from './layout-stability.mjs'
 
+async function checkSettingsFocus({ renderer, waitFor, directory }) {
+  const key = async (key, windowsVirtualKeyCode) => {
+    for (const type of ['keyDown', 'keyUp']) {
+      await renderer.send('Input.dispatchKeyEvent', { type, key, windowsVirtualKeyCode })
+    }
+  }
+  const focused = (selector) => renderer.evaluate(`document.activeElement.matches('${selector}')`)
+  await renderer.evaluate(`(() => {
+    const opener=document.querySelector('button[aria-label="Open settings"]')
+    opener.focus()
+    opener.click()
+  })()`)
+  await waitFor('!!document.querySelector("dialog[open] #notion-token")')
+  await new Promise((resolve) => setTimeout(resolve, 350))
+  assert(await focused('#notion-token'))
+  const colors = await renderer.evaluate(`(() => {
+    const field = getComputedStyle(document.activeElement)
+    const save = getComputedStyle(document.querySelector('.settings-actions .glass-primary'))
+    const root = document.documentElement.style
+    return {focus:root.getPropertyValue('--system-focus'), accent:root.getPropertyValue('--system-accent'),
+      ring:field.outlineColor, width:field.outlineWidth, fill:save.backgroundColor, image:save.backgroundImage}
+  })()`)
+  console.log('Settings focus and primary colors', colors)
+  assert(parseFloat(colors.width) >= 2)
+  assert.equal(colors.image, 'none')
+  if (process.platform === 'darwin') {
+    assert(colors.focus && colors.accent)
+    assert(
+      await renderer.evaluate(`(() => {
+      const probe=document.createElement('span')
+      document.body.append(probe)
+      probe.style.color='var(--system-focus)'
+      const ring=getComputedStyle(probe).color
+      probe.style.color='var(--system-accent)'
+      const fill=getComputedStyle(probe).color
+      probe.remove()
+      return getComputedStyle(document.activeElement).outlineColor===ring &&
+        getComputedStyle(document.querySelector('.settings-actions .glass-primary')).backgroundColor===fill
+    })()`)
+    )
+  }
+  await renderer.send('Emulation.setEmulatedMedia', {
+    features: [{ name: 'forced-colors', value: 'active' }]
+  })
+  assert(await renderer.evaluate(`getComputedStyle(document.activeElement).outlineStyle==='solid'`))
+  await renderer.send('Emulation.setEmulatedMedia', { features: [] })
+  const { data } = await renderer.send('Page.captureScreenshot')
+  await writeFile(join(directory, 'settings-focus.png'), Buffer.from(data, 'base64'))
+  const tree = await renderer.send('Accessibility.getFullAXTree')
+  const named = (role, name) =>
+    tree.nodes.some((n) => n.role?.value === role && n.name?.value === name)
+  assert(named('dialog', 'Settings') && named('button', 'Save') && named('textbox', 'Notion Token'))
+  await key('Tab', 9)
+  assert(await focused('button[title="Show token"]:focus-visible'))
+  await key('Tab', 9)
+  assert(await focused('#notion-database-url:focus-visible'))
+  await key('Enter', 13)
+  await waitFor('!!document.querySelector("#token-error")')
+  assert(await focused('#notion-token'))
+  await renderer.evaluate('document.querySelector(".settings-disconnect").click()')
+  await waitFor('!!document.querySelector(".settings-confirm-panel")')
+  assert(await focused('.settings-confirm-actions button:first-child'))
+  await key('Escape', 27)
+  await waitFor('document.activeElement.matches(".settings-disconnect")')
+  await key('Escape', 27)
+  await waitFor('!document.querySelector(".settings-panel")')
+  await waitFor(`document.activeElement.matches('button[aria-label="Open settings"]')`)
+}
+
 // Layout stress tests only: all configuration and labels belong to the disposable fixture.
 export async function checkSettingsLayout({ renderer, main, waitFor, directory }) {
   const pause = (ms) => new Promise((done) => setTimeout(done, ms))
@@ -20,6 +89,8 @@ export async function checkSettingsLayout({ renderer, main, waitFor, directory }
     { name: 'pseudo-compact', width: 400, height: 420, locale: 'pseudo' }
   ]
   try {
+    await renderer.send('Emulation.setFocusEmulationEnabled', { enabled: true })
+    await checkSettingsFocus({ renderer, waitFor, directory })
     for (const scenario of scenarios) {
       const zoom = scenario.zoom ?? 1
       await main.evaluate(
@@ -36,6 +107,7 @@ export async function checkSettingsLayout({ renderer, main, waitFor, directory }
         `document.querySelector('button[aria-label="Open settings"]').click()`
       )
       await waitFor(`!!document.querySelector('.settings-panel')`)
+      let initialSize
       for (const tab of ['Connection', 'Field Mapping']) {
         await renderer.evaluate(
           `document.querySelector('.settings-panel button[aria-label="${tab}"]').click()`
@@ -93,11 +165,20 @@ export async function checkSettingsLayout({ renderer, main, waitFor, directory }
           });
           scroll.scrollTop=0;
           return {viewport:[innerWidth,innerHeight], panel:[bounds.width,bounds.height],
+            needsScroll:scroll.scrollHeight>scroll.clientHeight+1,
+            clearRail:getComputedStyle(rail).backgroundColor==='rgba(0, 0, 0, 0)' &&
+              getComputedStyle(rail).backgroundImage==='none',
             scrollHeight:scroll.clientHeight, clippedControls, actionsVisible, fieldsReachable:reachable,
             horizontalOverflow:scroll.scrollWidth>scroll.clientWidth+1,
             highlightDelta:[active.left-highlight.left,active.right-highlight.right],
             highlightAligned:Math.abs(active.left-highlight.left)<1 && Math.abs(active.right-highlight.right)<1};
         })()`)
+        initialSize ??= result.panel
+        assert.deepEqual(
+          result.panel,
+          initialSize,
+          `Settings resized on tab change: ${scenario.name}`
+        )
         report.push({ scenario: scenario.name, tab, layoutSettleMs, ...result })
         const { data } = await renderer.send('Page.captureScreenshot')
         await writeFile(
@@ -135,6 +216,7 @@ export async function checkSettingsLayout({ renderer, main, waitFor, directory }
       await waitFor(`!document.querySelector('.settings-panel')`)
     }
   } finally {
+    await renderer.send('Emulation.setFocusEmulationEnabled', { enabled: false })
     await main.evaluate(
       `process.mainModule.require('electron').BrowserWindow.getAllWindows()[0].webContents.setZoomFactor(1)`
     )
@@ -150,6 +232,8 @@ export async function checkSettingsLayout({ renderer, main, waitFor, directory }
       !entry.actionsVisible ||
       !entry.fieldsReachable ||
       entry.horizontalOverflow ||
+      (entry.scenario === 'compact' && entry.needsScroll) ||
+      !entry.clearRail ||
       !entry.highlightAligned
   )
   assert.equal(failures.length, 0, `Settings layout regressions: ${JSON.stringify(failures)}`)

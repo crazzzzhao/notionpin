@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { ChevronDownIcon, ChevronLeftIcon, ChevronRightIcon } from 'lucide-react'
+import { SFSymbol } from '@/components/ui/sf-symbol'
 import { DayPicker, getDefaultClassNames, type DayButton } from 'react-day-picker'
 
 import { cn } from '@/lib/utils'
@@ -7,7 +7,7 @@ import { cn } from '@/lib/utils'
 // shadcn/ui Calendar (react-day-picker v9). Nav buttons use the ghost button look inline:
 // this project's buttonVariants are pill-shaped with a 40px minimum height.
 const NAV_BUTTON =
-  'inline-flex items-center justify-center rounded-md text-sm font-medium transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring'
+  'inline-flex items-center justify-center rounded-md text-sm font-medium transition-colors hover:bg-accent hover:text-accent-foreground'
 
 function Calendar({
   className,
@@ -24,8 +24,8 @@ function Calendar({
       showOutsideDays={showOutsideDays}
       className={cn(
         'group/calendar bg-background p-3 [--cell-size:--spacing(8)]',
-        String.raw`rtl:**:[.rdp-button\_next>svg]:rotate-180`,
-        String.raw`rtl:**:[.rdp-button\_previous>svg]:rotate-180`,
+        String.raw`rtl:**:[.rdp-button\_next>.app-icon]:rotate-180`,
+        String.raw`rtl:**:[.rdp-button\_previous>.app-icon]:rotate-180`,
         className
       )}
       captionLayout={captionLayout}
@@ -64,7 +64,7 @@ function Calendar({
           'font-medium select-none',
           captionLayout === 'label'
             ? 'text-sm'
-            : 'flex h-8 items-center gap-1 rounded-md pr-1 pl-2 text-sm [&>svg]:size-3.5 [&>svg]:text-muted-foreground',
+            : 'flex h-8 items-center gap-1 rounded-md pr-1 pl-2 text-sm [&>.app-icon]:text-muted-foreground',
           defaultClassNames.caption_label
         ),
         table: 'w-full border-collapse',
@@ -119,19 +119,12 @@ function CalendarRoot({
 
 function CalendarChevron({
   className,
-  orientation,
-  size,
-  disabled
+  orientation = 'down'
 }: {
   className?: string
   orientation?: 'up' | 'down' | 'left' | 'right'
-  size?: number
-  disabled?: boolean
 }): React.JSX.Element {
-  const props = { className: cn('size-4', className), size, 'aria-disabled': disabled }
-  if (orientation === 'left') return <ChevronLeftIcon {...props} />
-  if (orientation === 'right') return <ChevronRightIcon {...props} />
-  return <ChevronDownIcon {...props} />
+  return <SFSymbol name={`chevron.${orientation}`} className={className} />
 }
 
 function CalendarDayButton({
@@ -161,7 +154,7 @@ function CalendarDayButton({
       data-range-end={modifiers.range_end}
       data-range-middle={modifiers.range_middle}
       className={cn(
-        'flex aspect-square size-auto w-full min-w-(--cell-size) flex-col gap-1 rounded-md text-sm leading-none font-normal hover:bg-accent hover:text-accent-foreground data-[range-end=true]:rounded-md data-[range-end=true]:bg-primary data-[range-end=true]:text-primary-foreground data-[range-middle=true]:rounded-none data-[range-middle=true]:bg-accent data-[range-middle=true]:text-accent-foreground data-[range-start=true]:rounded-md data-[range-start=true]:bg-primary data-[range-start=true]:text-primary-foreground data-[selected-single=true]:bg-primary data-[selected-single=true]:text-primary-foreground group-data-[focused=true]/day:relative group-data-[focused=true]/day:z-10 group-data-[focused=true]/day:border-ring group-data-[focused=true]/day:ring-[3px] group-data-[focused=true]/day:ring-ring/50 [&>span]:text-xs [&>span]:opacity-70',
+        'flex aspect-square size-auto w-full min-w-(--cell-size) flex-col gap-1 rounded-md text-sm leading-none font-normal hover:bg-accent hover:text-accent-foreground data-[range-end=true]:rounded-md data-[range-end=true]:bg-primary data-[range-end=true]:text-primary-foreground data-[range-middle=true]:rounded-none data-[range-middle=true]:bg-accent data-[range-middle=true]:text-accent-foreground data-[range-start=true]:rounded-md data-[range-start=true]:bg-primary data-[range-start=true]:text-primary-foreground data-[selected-single=true]:bg-primary data-[selected-single=true]:text-primary-foreground group-data-[focused=true]/day:relative group-data-[focused=true]/day:z-10 [&>span]:text-xs [&>span]:opacity-70',
         defaultClassNames.day,
         className
       )}

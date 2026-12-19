@@ -17,11 +17,12 @@ jobs:
         working-directory: notion-pin/electron-app
     env:
       CSC_IDENTITY_AUTO_DISCOVERY: "false"
-      GH_TOKEN: ${{ github.token }}
 
     steps:
       - name: Check out repository
         uses: actions/checkout@v6
+        with:
+          persist-credentials: false
 
       - name: Set up Node.js
         uses: actions/setup-node@v7
@@ -51,6 +52,9 @@ jobs:
 
       - name: Package Apple Silicon DMG
         run: npx electron-builder --mac --arm64 --publish never
+
+      - name: Check both packages for local data and Notion credentials
+        run: node scripts/check-release-contents.mjs
 
       - name: Verify bundle signatures and disk images
         run: |
@@ -85,6 +89,8 @@ jobs:
 
       - name: Create GitHub Release
         if: startsWith(github.ref, 'refs/tags/')
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: >-
           gh release create "$GITHUB_REF_NAME"
           dist/*.dmg
@@ -95,7 +101,7 @@ jobs:
           --generate-notes
 
       - name: Upload isolated UI diagnostics
-        if: always()
+        if: failure()
         uses: actions/upload-artifact@v4
         with:
           name: isolated-ui-checks

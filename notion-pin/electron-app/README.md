@@ -4,7 +4,7 @@ Nopin is an Electron and React app for viewing and editing Notion tasks on macOS
 
 ## Requirements
 
-- macOS 13 Ventura or newer
+- macOS 13 Ventura or newer with the Xcode Command Line Tools for AppKit
 - Node.js 22.12 or newer
 - npm
 
@@ -17,7 +17,7 @@ npm ci
 npm run dev
 ```
 
-The development process opens the desktop app and watches for source changes. Keep the terminal running; press `Control + C` to stop it.
+The development process opens the desktop app and watches for source changes. Keep the terminal running. Press `Control + C` to stop it.
 
 ## Check changes
 
@@ -45,7 +45,7 @@ npm run build:mac:arm64 -- --publish never
 npm run build:mac:x64 -- --publish never
 ```
 
-Build output is written to `dist/`, which is excluded from Git. The default packages have no Developer ID signature or Apple notarization; see the [first-launch instructions](../../README.md#first-launch-on-macos).
+Build output is written to `dist/`, which is excluded from Git. The default packages have no Developer ID signature or Apple notarization. See the [first-launch instructions](../../README.md#first-launch-on-macos).
 
 ## App icon
 

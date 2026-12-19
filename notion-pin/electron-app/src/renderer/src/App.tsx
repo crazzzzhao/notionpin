@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState, useCallback, useSyncExternalStore } from 'react'
 import { QueryClient, QueryClientProvider, useQueryClient } from '@tanstack/react-query'
 import { Button } from '@/components/ui/button'
-import { ChevronUp, RotateCw, X, CircleCheck, CircleX, Unplug } from 'lucide-react'
+import { SFSymbol } from '@/components/ui/sf-symbol'
+import { AppToast } from '@/components/AppToast'
+import type { Toast } from '../../shared/toast'
 import { OrbFace } from '@/components/OrbFace'
 import { WINDOW_MORPH, collapsedFace } from '../../shared/squircle'
 
@@ -22,58 +24,8 @@ const ORB_STYLE = {
 } as React.CSSProperties
 import { TaskList } from '@/components/TaskList'
 import { SettingsModal } from '@/components/SettingsModal'
+import { useControlGlass } from '@/lib/controlGlass'
 import { createWindowCollapse } from '@/lib/windowCollapse'
-
-// 刷新 Toast - 设计稿 9kFMa (Success) / RnTAS (Error) 100% 复刻
-// padding 12 16, gap 12, cornerRadius 8, bg #fff, border #e5e5e5
-// shadow: blur 12, color #0000000d, offset y:4, spread -1
-// icon: circle-check 18x18 #16a34a | circle-x 18x18 #d44c47
-// text: Inter 12px normal #737373
-
-interface RefreshToastProps {
-  type: 'success' | 'error'
-  message: string
-  onDismiss: () => void
-}
-
-function RefreshToast({ type, message, onDismiss }: RefreshToastProps): React.JSX.Element {
-  useEffect(() => {
-    const timer = setTimeout(onDismiss, 3000)
-    return () => clearTimeout(timer)
-  }, [onDismiss])
-
-  const isSuccess = type === 'success'
-  return (
-    <div
-      className="app-toast fixed bottom-14 inset-x-4 mx-auto w-fit max-w-[calc(100vw_-_32px)] z-40 flex items-start animate-in slide-in-from-bottom-2"
-      style={{
-        padding: '12px 16px',
-        gap: 12,
-        borderRadius: 8,
-        background: '#ffffff',
-        border: '1px solid #e5e5e5',
-        boxShadow: '0 4px 12px -1px rgba(0,0,0,0.05)'
-      }}
-    >
-      {isSuccess ? (
-        <CircleCheck style={{ width: 18, height: 18, color: '#16a34a', flexShrink: 0 }} />
-      ) : (
-        <CircleX style={{ width: 18, height: 18, color: '#d44c47', flexShrink: 0 }} />
-      )}
-      <span
-        className="min-w-0"
-        style={{
-          fontFamily: 'Inter, sans-serif',
-          fontSize: 12,
-          fontWeight: 400,
-          color: '#737373'
-        }}
-      >
-        {message}
-      </span>
-    </div>
-  )
-}
 
 // 未连接状态组件 - 友好的引导 UI
 interface NotConnectedStateProps {
@@ -87,7 +39,7 @@ function NotConnectedState({ onOpenSettings }: NotConnectedStateProps): React.JS
         className="flex items-center justify-center w-14 h-14 shrink-0 rounded-full"
         style={{ background: 'rgba(115, 115, 115, 0.1)' }}
       >
-        <Unplug className="w-7 h-7 text-muted-foreground" />
+        <SFSymbol name="powerplug" className="text-muted-foreground" />
       </div>
       <div className="text-center space-y-2">
         <h3 className="text-[15px] font-semibold text-foreground">Notion not connected</h3>
@@ -97,11 +49,7 @@ function NotConnectedState({ onOpenSettings }: NotConnectedStateProps): React.JS
       </div>
       <Button
         size="sm"
-        className="min-h-9 max-w-full px-5 text-[13px] font-medium text-white"
-        style={{
-          background: '#007AFF',
-          boxShadow: '0 1px 3px rgba(0,122,255,0.3)'
-        }}
+        className="glass-action glass-primary rounded-full min-h-9 max-w-full px-5 text-[13px] font-medium text-white"
         onClick={onOpenSettings}
       >
         Open Settings
@@ -141,15 +89,13 @@ function AppContent(): React.JSX.Element {
     },
     []
   )
-  const [refreshToast, setRefreshToast] = useState<{
-    type: 'success' | 'error'
-    message: string
-  } | null>(null)
+  const [toast, setToast] = useState<Toast | null>(null)
+  const dismissToast = useCallback(() => setToast(null), [])
   const [windowCollapse] = useState(() =>
     createWindowCollapse(
       window.windowAPI,
       () => !window.matchMedia('(prefers-reduced-motion: reduce)').matches,
-      () => setRefreshToast({ type: 'error', message: 'Could not resize the window. Try again.' }),
+      () => setToast({ type: 'error', message: 'Could not resize the window. Try again.' }),
       COLLAPSE_LEAD_MS
     )
   )
@@ -169,6 +115,8 @@ function AppContent(): React.JSX.Element {
   // Settings Dialog state
   const [isSettingsOpen, setIsSettingsOpen] = useState(false)
 
+  useControlGlass(!isLoading && phase === 'expanded' && !isSettingsOpen, settings.isTokenConfigured)
+
   // 加载设置
   const loadSettings = useCallback(async () => {
     try {
@@ -187,8 +135,7 @@ function AppContent(): React.JSX.Element {
     Promise.all([window.windowAPI.getWindowState(), window.settingsAPI.load()])
       .then(([windowState, settingsData]) => {
         if (windowState.expandedSize) setPanelSize(windowState.expandedSize)
-        // The system Liquid Glass backs the face; skip the drawn approximation.
-        if (windowState.liquidGlass) document.documentElement.dataset.liquidGlass = 'true'
+        document.documentElement.toggleAttribute('data-native-orb', !!windowState.nativeOrb)
         windowCollapse.initialize(windowState.isCollapsed)
         setSettings(settingsData)
       })
@@ -207,15 +154,21 @@ function AppContent(): React.JSX.Element {
     if (!windowCollapse.getSnapshot()) {
       setPanelSize({ width: window.innerWidth, height: window.innerHeight })
     }
+    setToast(null)
     void windowCollapse.toggle()
   }
 
   // 收起后的圆：单击展开，按住拖动移动窗口
   const orbDrag = useRef<{ x: number; y: number; moved: boolean } | null>(null)
   const orbDragged = useRef(false)
+  const orbFeedback = (state: 'idle' | 'hover' | 'pressed'): void => {
+    if (document.documentElement.hasAttribute('data-native-orb'))
+      void window.windowAPI.orbFeedback?.(state).catch(() => false)
+  }
   const handleOrbPointerDown = (event: React.PointerEvent<HTMLButtonElement>): void => {
     if (event.button !== 0) return
     event.currentTarget.setPointerCapture(event.pointerId)
+    orbFeedback('pressed')
     orbDrag.current = { x: event.screenX, y: event.screenY, moved: false }
   }
   const handleOrbPointerMove = (event: React.PointerEvent<HTMLButtonElement>): void => {
@@ -231,6 +184,7 @@ function AppContent(): React.JSX.Element {
     void window.windowAPI.moveBy(dx, dy)
   }
   const handleOrbPointerUp = (): void => {
+    orbFeedback('idle')
     orbDragged.current = orbDrag.current?.moved ?? false
     orbDrag.current = null
   }
@@ -252,20 +206,15 @@ function AppContent(): React.JSX.Element {
     if (!queryControls?.refetch) return
     try {
       await queryControls.refetch()
-      setRefreshToast({ type: 'success', message: 'Tasks refreshed successfully' })
+      setToast({ type: 'success', message: 'Tasks refreshed' })
     } catch (err) {
       const msg =
         err && typeof err === 'object' && 'userMessage' in err
           ? String((err as { userMessage: string }).userMessage)
           : 'Failed to refresh tasks'
-      setRefreshToast({ type: 'error', message: msg })
+      setToast({ type: 'error', message: msg })
     }
   }, [queryControls])
-
-  // 打开 Settings Dialog（不再使用独立窗口）
-  const handleOpenSettings = useCallback(() => {
-    setIsSettingsOpen(true)
-  }, [])
 
   // 关闭 Settings Dialog
   const handleCloseSettings = useCallback(() => {
@@ -286,8 +235,27 @@ function AppContent(): React.JSX.Element {
     // 3. 重新加载设置（会更新 isTokenConfigured 为 false）
     await loadSettings()
     // 4. 显示成功 Toast
-    setRefreshToast({ type: 'success', message: 'Notion disconnected' })
+    setToast({ type: 'success', message: 'Notion disconnected' })
   }, [queryClient, loadSettings])
+
+  const openingSettings = useRef(false)
+  const handleOpenSettings = useCallback(async () => {
+    if (openingSettings.current) return
+    setToast(null)
+    openingSettings.current = true
+    document.documentElement.dataset.nativeSettings = 'true'
+    try {
+      const result = await window.windowAPI.openSettings?.()
+      if (!result || result === 'unavailable') setIsSettingsOpen(true)
+      else if (result === 'disconnected') await handleDisconnected()
+      else if (result === 'saved') await loadSettings()
+    } catch {
+      setIsSettingsOpen(true)
+    } finally {
+      openingSettings.current = false
+      delete document.documentElement.dataset.nativeSettings
+    }
+  }, [handleDisconnected, loadSettings])
 
   if (isLoading) {
     return <div className="h-full window-surface" />
@@ -313,7 +281,7 @@ function AppContent(): React.JSX.Element {
       >
         {/* Header - 设计稿 .title-bar 48px */}
         <header
-          className="window-header flex items-center justify-between gap-2 px-4 shrink-0"
+          className="window-header flex items-center justify-between gap-2 ps-4 pe-[14px] shrink-0"
           style={
             {
               WebkitAppRegion: 'drag'
@@ -322,7 +290,7 @@ function AppContent(): React.JSX.Element {
         >
           <span className="text-base font-semibold text-foreground">Nopin</span>
 
-          {/* 24px hit areas with 8px spacing; aligned with the footer action. */}
+          {/* 28px glass controls with 8px spacing; aligned with the footer action. */}
           <div
             className="flex items-center gap-2"
             style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
@@ -331,38 +299,42 @@ function AppContent(): React.JSX.Element {
               <Button
                 variant="ghost"
                 size="icon"
-                className="h-6 w-6 rounded [&_svg]:size-(--icon-size)"
+                data-window-action=""
+                className="glass-circle size-7 rounded-full"
                 onClick={handleRefresh}
                 disabled={queryControls?.isFetching}
                 title="Refresh"
                 aria-label="Refresh"
               >
-                <RotateCw
-                  className={`size-(--icon-size) text-icon ${queryControls?.isFetching ? 'animate-spin' : ''}`}
+                <SFSymbol
+                  name="arrow.clockwise"
+                  className={queryControls?.isFetching ? 'motion-safe:animate-spin' : ''}
                 />
               </Button>
             )}
             <Button
               variant="ghost"
               size="icon"
-              className="h-6 w-6 rounded [&_svg]:size-(--icon-size)"
+              data-window-action=""
+              className="glass-circle size-7 rounded-full"
               onClick={handleCollapse}
               aria-expanded={!isCollapsed}
               aria-controls="window-content"
               title="Collapse"
               aria-label="Collapse"
             >
-              <ChevronUp className="size-(--icon-size) text-icon" />
+              <SFSymbol name="chevron.up" />
             </Button>
             <Button
               variant="ghost"
               size="icon"
-              className="h-6 w-6 rounded hover:bg-destructive/10 hover:text-destructive [&_svg]:size-(--icon-size)"
+              data-window-action=""
+              className="glass-circle size-7 rounded-full"
               onClick={handleClose}
               title="Close"
               aria-label="Close"
             >
-              <X className="size-(--icon-size) text-icon" />
+              <SFSymbol name="xmark" />
             </Button>
           </div>
         </header>
@@ -388,18 +360,12 @@ function AppContent(): React.JSX.Element {
                 fieldMapping={settings.fieldMapping}
                 onOpenSettings={handleOpenSettings}
                 onQueryReady={handleQueryReady}
+                onToast={setToast}
               />
             </div>
           )}
 
-          {/* 刷新完成 Toast */}
-          {refreshToast && (
-            <RefreshToast
-              type={refreshToast.type}
-              message={refreshToast.message}
-              onDismiss={() => setRefreshToast(null)}
-            />
-          )}
+          <AppToast toast={toast} onDismiss={dismissToast} />
         </main>
 
         {/* Settings Dialog */}
@@ -425,6 +391,8 @@ function AppContent(): React.JSX.Element {
         aria-controls="window-content"
         aria-label="Expand Nopin"
         title="Expand"
+        onPointerEnter={() => orbFeedback('hover')}
+        onPointerLeave={() => orbFeedback('idle')}
         onPointerDown={handleOrbPointerDown}
         onPointerMove={handleOrbPointerMove}
         onPointerUp={handleOrbPointerUp}

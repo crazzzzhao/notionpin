@@ -1,21 +1,51 @@
 'use client'
 
 import { LayoutGroup, MotionConfig, motion, type Transition } from 'motion/react'
-import type { ForwardRefExoticComponent, HTMLAttributes, RefAttributes } from 'react'
-import { useId, useRef } from 'react'
+import { useId } from 'react'
+import { SFSymbol } from './sf-symbol'
+import { useTabGlass } from './useTabGlass'
 import { cn } from '@/lib/utils'
 
 // ========== Tab 条（受控） ==========
-// 胶囊页签：外层、选中背景和按钮使用完整圆角，颜色保持不变
 
-export interface AnimatedTabIconHandle {
-  startAnimation: () => void
-  stopAnimation: () => void
+export type AnimatedTabIcon =
+  | 'square.grid.2x2'
+  | 'circle.dashed'
+  | 'alarm'
+  | 'clock.badge.checkmark'
+
+// The system supplies a single image. Animate its wrapper independently of
+// both the symbol mask and the tab's layout transform.
+function playIcon(button: HTMLButtonElement, icon: AnimatedTabIcon): void {
+  const layer = button.querySelector('[data-tab-icon]')
+  if (!layer || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
+  for (const animation of layer.getAnimations()) animation.cancel()
+  if (icon === 'square.grid.2x2') {
+    layer.animate(
+      { clipPath: ['inset(0 0 48% 0)', 'inset(0 0 0% 0)'], opacity: [0.55, 1] },
+      { duration: 600, easing: 'ease-out' }
+    )
+  } else if (icon === 'circle.dashed') {
+    // Reveal the dashes clockwise. Keep a faint outline visible throughout.
+    layer.animate(
+      Array.from({ length: 33 }, (_, i) => ({
+        maskImage: `conic-gradient(black ${i / 32}turn, rgb(0 0 0 / 15%) 0)`
+      })),
+      1000
+    )
+  } else {
+    layer.animate(
+      {
+        transform: [
+          'none',
+          ...[-1, 1, -1, 1, -1, 0].map((x) => `translate(${x}px, -1.5px)`),
+          'none'
+        ]
+      },
+      { duration: 420 }
+    )
+  }
 }
-
-export type AnimatedTabIcon = ForwardRefExoticComponent<
-  HTMLAttributes<HTMLDivElement> & { size?: number } & RefAttributes<AnimatedTabIconHandle>
->
 
 export interface AnimatedTabItem {
   title: string
@@ -28,6 +58,7 @@ interface AnimatedTabsProps {
   tabs: AnimatedTabItem[]
   activeValue: string
   onTabChange: (value: string) => void
+  nativeLens?: boolean
   containerClassName?: string
   activeTabClassName?: string
   tabClassName?: string
@@ -44,27 +75,29 @@ export function AnimatedTabs({
   tabs,
   activeValue,
   onTabChange,
+  nativeLens = false,
   containerClassName,
   activeTabClassName,
   tabClassName
 }: AnimatedTabsProps): React.JSX.Element {
   // 每个页签都有图标时进入紧凑模式：未选中只显示图标，选中才展开文字
   const compact = tabs.length > 0 && tabs.every((tab) => tab.icon)
+  const rail = useTabGlass(nativeLens, activeValue)
   const highlightId = `tab-highlight-${useId()}`
-  const iconRefs = useRef<(AnimatedTabIconHandle | null)[]>([])
 
   return (
     <MotionConfig reducedMotion="user">
       <LayoutGroup id={highlightId}>
         <div
+          ref={rail}
+          role="tablist"
+          aria-label={compact ? 'Task status' : 'Settings'}
           className={cn(
             'animated-tabs relative grid items-stretch rounded-full p-1 text-muted-foreground max-w-full w-full',
             containerClassName
           )}
           data-compact={compact || undefined}
           style={{
-            background: 'rgba(0, 0, 0, 0.04)',
-            border: 'none',
             // 页签等宽铺满；紧凑模式下选中列至少容纳图标 + 完整文字，其余列平分剩余宽度
             gridTemplateColumns: tabs
               .map((tab) =>
@@ -74,7 +107,7 @@ export function AnimatedTabs({
           }}
         >
           {tabs.map((tab, index) => {
-            const Icon = tab.icon
+            const icon = tab.icon
             const isActive = activeValue === tab.value
             const showLabel = !compact || isActive
             const tone = isActive ? 'text-foreground' : 'text-muted-foreground'
@@ -85,9 +118,22 @@ export function AnimatedTabs({
                 transition={{ default: PRESS, layout: TAB_SPRING }}
                 whileTap={{ scale: 0.97 }}
                 type="button"
-                onClick={() => {
+                role="tab"
+                tabIndex={isActive ? 0 : -1}
+                onKeyDown={(event) => {
+                  if (event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return
+                  if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+                  event.preventDefault()
+                  const rtl = getComputedStyle(event.currentTarget).direction === 'rtl'
+                  const step = (event.key === 'ArrowRight') !== rtl ? 1 : -1
+                  const target = (index + step + tabs.length) % tabs.length
+                  const next = rail.current?.querySelectorAll('button')[target]
+                  next?.focus({ preventScroll: true })
+                  next?.click()
+                }}
+                onClick={(event) => {
                   // 图标动画只在点击时播放一次
-                  iconRefs.current[index]?.startAnimation()
+                  if (icon) playIcon(event.currentTarget, icon)
                   onTabChange(tab.value)
                 }}
                 className={cn(
@@ -110,26 +156,20 @@ export function AnimatedTabs({
                       activeTabClassName
                     )}
                     style={{
-                      borderRadius: 9999,
-                      background: 'rgba(255, 255, 255, 0.45)',
-                      boxShadow: '0 0.5px 1px rgba(0,0,0,0.03)'
+                      borderRadius: 9999
                     }}
                     transition={TAB_SPRING}
                   />
                 )}
-                {Icon && (
+                {icon && (
                   <motion.span
                     layout={compact ? 'position' : false}
                     transition={TAB_SPRING}
-                    className="relative shrink-0"
+                    className={cn('relative shrink-0 transition-colors duration-200', tone)}
                   >
-                    <Icon
-                      ref={(handle) => {
-                        iconRefs.current[index] = handle
-                      }}
-                      size={16}
-                      className={cn('transition-colors duration-200', tone)}
-                    />
+                    <span data-tab-icon="" className="flex">
+                      <SFSymbol name={icon} />
+                    </span>
                   </motion.span>
                 )}
                 {showLabel && (

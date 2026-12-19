@@ -1,7 +1,7 @@
 {
   "name": "nopin",
   "productName": "Nopin",
-  "version": "1.0.4",
+  "version": "1.1.0",
   "description": "A lightweight always-on-top macOS task window for Notion databases.",
   "main": "./out/main/index.js",
   "author": "crazzzzhao",
@@ -49,11 +49,10 @@
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
     "electron-store": "^11.0.2",
-    "lucide-react": "^0.563.0",
     "motion": "^12.29.2",
     "react-day-picker": "^9.14.0",
     "tailwind-merge": "^3.4.0",
-    "zod": "^4.3.6"
+    "zod": "^4.6.7"
   },
   "devDependencies": {
     "@electron-toolkit/eslint-config-prettier": "^3.0.0",
@@ -65,7 +64,7 @@
     "@types/react-dom": "^19.2.3",
     "@vitejs/plugin-react": "^5.1.1",
     "autoprefixer": "^10.4.23",
-    "electron": "^44.2.0",
+    "electron": "^44.13.3",
     "electron-builder": "^26.0.12",
     "electron-vite": "^5.0.0",
     "eslint": "^9.39.1",
@@ -78,7 +77,10 @@
     "react-dom": "^19.2.1",
     "tailwindcss": "^4.1.18",
     "typescript": "^5.9.3",
-    "vite": "^7.2.6",
+    "vite": "^7.3.8",
     "vitest": "^5.0.0"
+  },
+  "overrides": {
+    "tar": "8.1.10"
   }
 }

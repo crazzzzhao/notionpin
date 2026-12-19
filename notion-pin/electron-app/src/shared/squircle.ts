@@ -147,7 +147,7 @@ export function squircleMask(
 }
 
 /**
- * The collapsed window shows the face artwork (src/renderer/src/assets/nopin-face.svg,
+ * The collapsed window shows the shared face artwork (nopin-ink, nopin-nose and nopin-apple,
  * 162×165) scaled to the window's height and pinned to its top-right
  * corner. The glass is the face's circle; the apple above it sits on transparent window,
  * breaking the outline. Numbers come from the artwork: head circle centre (88.737, 91.808), radius

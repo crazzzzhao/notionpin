@@ -4,7 +4,7 @@
 // Electron exposes only on/off rounded corners for frameless windows. One nine-slice mask
 // image clips the vibrancy glass through the documented NSVisualEffectView.maskImage (the
 // same mechanism Electron uses for its own frameless corners). When asked, the same image
-// also clips everything in the content view (the web contents) through a layer mask, set on
+// also clips the web contents and any sheet dimming through a layer mask, set on
 // the same step, so the two outlines can never disagree. The collapsed window leaves web
 // contents unclipped so its artwork can break out of the glass outline.
 // The outline geometry comes from JavaScript.
@@ -12,6 +12,11 @@
 #import <AppKit/AppKit.h>
 #import <QuartzCore/QuartzCore.h>
 #import <objc/runtime.h>
+#import "task_panels.h"
+#import "settings.h"
+#import "tab_lens.h"
+#import "toast.h"
+#import "orb.h"
 #include <node_api.h>
 
 #include <vector>
@@ -150,6 +155,7 @@ double EaseOut(double x) {
 @property(nonatomic, weak) NSView* contentView;
 @property(nonatomic, weak) NSVisualEffectView* effectView;
 @property(nonatomic, strong) CALayer* contentMask;
+@property(nonatomic, weak) CALayer* clipLayer;
 @property(nonatomic, strong) NSImage* currentMask;
 @property(nonatomic, strong) NSArray<NSImage*>* morphFrames;
 @property(nonatomic) double smallSide;
@@ -161,10 +167,78 @@ double EaseOut(double x) {
 @property(nonatomic) NSRect frameTo;
 @property(nonatomic) CFTimeInterval frameStart;
 @property(nonatomic) CFTimeInterval frameDuration;
-@property(nonatomic, strong) NSView* liquidGlass;
+@property(nonatomic, strong) NopinOrb* orb;
+@property(nonatomic, strong) NopinTabLens* tabLens;
+@property(nonatomic, weak) NopinToast* toast;
+@property(nonatomic, strong) NSMutableArray<NSView*>* controlGlass;
 @end
 
 @implementation NopinWindowShape
+
+// The task lens sits between the window material and Chromium. Keep a separate
+// view from the collapsed face so neither animation changes the other's geometry.
+- (void)clearTabGlass {
+  [self.tabLens invalidate];
+  [self.tabLens.surface removeFromSuperview];
+  self.tabLens = nil;
+}
+
+- (void)installGlassSurface:(NSView*)glass {
+  NSView* host = self.contentView;
+  glass.autoresizingMask = NSViewMaxXMargin |
+      (host.isFlipped ? NSViewMaxYMargin : NSViewMinYMargin);
+  NSView* effect = self.effectView;
+  if (effect && effect.superview == host) {
+    [host addSubview:glass positioned:NSWindowAbove relativeTo:effect];
+  } else {
+    [host addSubview:glass positioned:NSWindowBelow relativeTo:nil];
+  }
+}
+
+// One persistent view per window action. Reuse surfaces across resizes and zoom.
+- (void)clearControlGlass {
+  for (NSView* glass in self.controlGlass) [glass removeFromSuperview];
+  self.controlGlass = nil;
+}
+
+- (BOOL)placeControls:(const std::vector<NSRect>&)rects {
+  if (!self.controlGlass) self.controlGlass = [NSMutableArray array];
+  while (self.controlGlass.count > rects.size()) {
+    [self.controlGlass.lastObject removeFromSuperview];
+    [self.controlGlass removeLastObject];
+  }
+  for (size_t i = 0; i < rects.size(); ++i) {
+    if (i == self.controlGlass.count) {
+      NSView* glass = NopinNewGlassView();
+      if (!self.contentView || !glass) {
+        [self clearControlGlass];
+        return NO;
+      }
+      [self installGlassSurface:glass];
+      [self.controlGlass addObject:glass];
+    }
+    NSView* glass = self.controlGlass[i];
+    NSRect rect = rects[i];
+    if (!self.contentView.isFlipped) rect.origin.y = NSHeight(self.contentView.bounds) - NSMaxY(rect);
+    glass.frame = rect;
+    [glass setValue:@(NSHeight(rect) / 2) forKey:@"cornerRadius"];
+  }
+  return YES;
+}
+
+- (BOOL)showTabGlass:(NSRect)rect animate:(BOOL)animate {
+  NSView* host = self.contentView;
+  if (!host) return NO;
+  if (!host.isFlipped) rect.origin.y = NSHeight(host.bounds) - NSMaxY(rect);
+  if (!self.tabLens) {
+    self.tabLens = [NopinTabLens new];
+    self.tabLens.surface.identifier = @"nopin-task-lens";
+    [self installGlassSurface:self.tabLens.surface];
+    animate = NO;
+  }
+  [self.tabLens moveTo:rect animate:animate];
+  return YES;
+}
 
 // Animates the window frame ourselves, one display-synchronised setFrame:display:YES per
 // tick, keeping the top-right corner fixed. AppKit's own setFrame:display:animate: lets the
@@ -218,16 +292,21 @@ double EaseOut(double x) {
   NSView* contentView = self.contentView;
   if (!contentView) return;
   if (!clipContent) {
-    contentView.layer.mask = nil;
+    if (self.clipLayer.mask == self.contentMask) self.clipLayer.mask = nil;
+    self.clipLayer = nil;
     self.contentMask = nil;
     return;
   }
 
-  // The same nine-slice image clips the web contents through a layer mask.
+  // AppKit adds sheet dimming beside the web content. Clip their common
+  // frame when it matches this frameless window, leaving system masks alone.
   contentView.wantsLayer = YES;
   if (!self.contentMask) {
+    CALayer* frame = contentView.superview.layer;
+    self.clipLayer = frame && !frame.mask && CGRectEqualToRect(frame.bounds, contentView.frame)
+        ? frame : contentView.layer;
     self.contentMask = [CALayer layer];
-    contentView.layer.mask = self.contentMask;
+    self.clipLayer.mask = self.contentMask;
   }
   CGFloat scale = self.window.backingScaleFactor ?: 1;
   NSSize size = mask.size;
@@ -240,7 +319,7 @@ double EaseOut(double x) {
   self.contentMask.contentsCenter =
       CGRectMake(insets.left / size.width, insets.bottom / size.height, 1 / size.width,
                  1 / size.height);
-  self.contentMask.frame = contentView.layer.bounds;
+  self.contentMask.frame = self.clipLayer.bounds;
   [CATransaction commit];
 }
 
@@ -256,10 +335,10 @@ double EaseOut(double x) {
     // Web contents stay hidden while the frame animates; leave them unclipped meanwhile.
     [self applyMask:frames[(NSUInteger)lround(t * (frames.count - 1))] clipContent:NO];
   }
-  if (self.contentMask && self.contentView) {
+  if (self.contentMask && self.clipLayer) {
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
-    self.contentMask.frame = self.contentView.layer.bounds;
+    self.contentMask.frame = self.clipLayer.bounds;
     [CATransaction commit];
   }
   // The window shadow follows the transparent outline.
@@ -311,6 +390,11 @@ NopinWindowShape* ShapeFor(napi_env env, napi_value handle) {
                                               [NSNotificationCenter defaultCenter];
                                           [current removeObserver:strongShape.resizeObserver];
                                           [current removeObserver:strongShape.closeObserver];
+                                          [strongShape.orb removeFromSuperview];
+                                          strongShape.orb = nil;
+                                          [strongShape clearTabGlass];
+                                          [strongShape clearControlGlass];
+                                          [strongShape.toast removeFromSuperview];
                                           strongShape.resizeObserver = nil;
                                           strongShape.closeObserver = nil;
                                         }];
@@ -395,7 +479,7 @@ napi_value AnimateFrame(napi_env env, napi_callback_info info) {
 
 // setMaterial(handle: Buffer, material: string): switches the vibrancy material in place
 // (the mask stays). "none" fades the frosted glass out for the collapsed face, which renders
-// clear glass of its own.
+// its own material.
 napi_value SetMaterial(napi_env env, napi_callback_info info) {
   size_t argc = 2;
   napi_value args[2];
@@ -421,7 +505,7 @@ napi_value SetMaterial(napi_env env, napi_callback_info info) {
       {"fullscreen-ui", NSVisualEffectMaterialFullScreenUI},
       {"tooltip", NSVisualEffectMaterialToolTip},
   };
-  // "none" fades the frosted glass away (the collapsed face draws clear glass itself).
+  // "none" fades the frosted glass away (the orb supplies its own material).
   if (strcmp(name, "none") == 0) {
     [NSAnimationContext runAnimationGroup:^(NSAnimationContext* context) {
       context.duration = 0.18;
@@ -439,72 +523,197 @@ napi_value SetMaterial(napi_env env, napi_callback_info info) {
   return MakeBool(env, false);
 }
 
-// setLiquidGlass(handle, visible, x, y, size, style): shows the system Liquid Glass
-// (NSGlassEffectView, macOS 26+) as a circle at x/y (top-left, points) behind the web
-// contents. Looked up at runtime so the module still builds with older SDKs; returns false
-// where the class does not exist, and callers keep their drawn fallback.
-napi_value SetLiquidGlass(napi_env env, napi_callback_info info) {
-  size_t argc = 6;
-  napi_value args[6];
-  if (napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) != napi_ok || argc < 6) {
+NSDictionary* ReadRequest(napi_env env, napi_value value) {
+  size_t length = 0;
+  if (napi_get_value_string_utf8(env, value, nullptr, 0, &length) != napi_ok ||
+      !length || length > 1024 * 1024) return nil;
+  NSMutableData* data = [NSMutableData dataWithLength:length + 1];
+  if (napi_get_value_string_utf8(env, value, (char*)data.mutableBytes, length + 1, &length) != napi_ok)
+    return nil;
+  data.length = length;
+  NSDictionary* request = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+  if (![request isKindOfClass:NSDictionary.class]) return nil;
+  return request;
+}
+
+// Install only when every layer is ready. A failed SVG decode must leave
+// the renderer free to display its complete fallback, never a blank button.
+napi_value SetOrb(napi_env env, napi_callback_info info) {
+  size_t argc = 2;
+  napi_value args[2];
+  if (napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) != napi_ok || !argc)
     return MakeBool(env, false);
-  }
   NopinWindowShape* shape = ShapeFor(env, args[0]);
-  bool visible = false;
-  double x = 0, y = 0, size = 0, style = 0;
-  if (!shape || !shape.contentView || napi_get_value_bool(env, args[1], &visible) != napi_ok ||
-      !ReadNumber(env, args[2], &x) || !ReadNumber(env, args[3], &y) ||
-      !ReadNumber(env, args[4], &size) || !ReadNumber(env, args[5], &style)) {
+  NSView* host = shape.contentView;
+  if (!host) return MakeBool(env, false);
+  [shape.orb removeFromSuperview];
+  shape.orb = nil;
+  if (argc == 1) return MakeBool(env, true);
+  NSDictionary* request = ReadRequest(env, args[1]);
+  if (!request) return MakeBool(env, false);
+  @try {
+    NopinOrb* orb = [[NopinOrb alloc] initWithFrame:host.bounds artwork:request];
+    if (!orb) return MakeBool(env, false);
+    orb.alphaValue = 0;
+    NSView* effect = shape.effectView;
+    if (effect.superview == host) [host addSubview:orb positioned:NSWindowAbove relativeTo:effect];
+    else [host addSubview:orb positioned:NSWindowBelow relativeTo:nil];
+    shape.orb = orb;
+    [NSAnimationContext runAnimationGroup:^(NSAnimationContext* context) {
+      context.duration = 0.18;
+      orb.animator.alphaValue = 1;
+    }];
+    [shape.window invalidateShadow];
+    return MakeBool(env, true);
+  } @catch (NSException*) {
+    [shape.orb removeFromSuperview];
+    shape.orb = nil;
     return MakeBool(env, false);
   }
-  Class glassClass = NSClassFromString(@"NSGlassEffectView");
-  if (!glassClass) return MakeBool(env, false);
-  NSView* host = shape.contentView;
-  if (!visible) {
-    NSView* glass = shape.liquidGlass;
-    shape.liquidGlass = nil;
-    if (glass) {
-      [NSAnimationContext runAnimationGroup:^(NSAnimationContext* context) {
-        context.duration = 0.12;
-        glass.animator.alphaValue = 0;
-      } completionHandler:^{
-        [glass removeFromSuperview];
-      }];
-    }
+}
+
+napi_value OrbFeedback(napi_env env, napi_callback_info info) {
+  size_t argc = 2;
+  napi_value args[2];
+  int32_t state = 0;
+  if (napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) != napi_ok || argc < 2 ||
+      napi_get_value_int32(env, args[1], &state) != napi_ok || state < 0 || state > 2)
+    return MakeBool(env, false);
+  NopinOrb* orb = ShapeFor(env, args[0]).orb;
+  [orb feedback:state];
+  return MakeBool(env, orb != nil);
+}
+
+napi_value SetToast(napi_env env, napi_callback_info info) {
+  size_t argc = 2;
+  napi_value args[2];
+  if (napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) != napi_ok || !argc)
+    return MakeBool(env, false);
+  NopinWindowShape* shape = ShapeFor(env, args[0]);
+  if (!shape) return MakeBool(env, false);
+  if (argc == 1) {
+    [shape.toast dismiss];
     return MakeBool(env, true);
   }
-  NSView* glass = shape.liquidGlass;
-  if (!glass) {
-    glass = [glassClass new];
-    @try {
-      [glass setValue:@(size / 2) forKey:@"cornerRadius"];
-      [glass setValue:@((NSInteger)style) forKey:@"style"];
-    } @catch (NSException*) {
+  [shape.toast removeFromSuperview];
+  NopinToast* toast = [NopinToast new];
+  @try {
+    if (![toast presentIn:shape.contentView request:ReadRequest(env, args[1])])
       return MakeBool(env, false);
-    }
-    glass.alphaValue = 0;
-    // Behind the web contents, above Electron's (faded-out) vibrancy.
-    NSVisualEffectView* effect = shape.effectView;
-    if (effect && effect.superview == host) {
-      [host addSubview:glass positioned:NSWindowAbove relativeTo:effect];
-    } else {
-      [host addSubview:glass positioned:NSWindowBelow relativeTo:nil];
-    }
-    shape.liquidGlass = glass;
+    shape.toast = toast;
+    return MakeBool(env, true);
+  } @catch (NSException*) {
+    [toast removeFromSuperview];
+    return MakeBool(env, false);
   }
-  double top = host.isFlipped ? y : NSHeight(host.bounds) - y - size;
-  glass.frame = NSMakeRect(x, top, size, size);
-  glass.autoresizingMask = NSViewMinXMargin | (host.isFlipped ? NSViewMaxYMargin : NSViewMinYMargin);
-  [NSAnimationContext runAnimationGroup:^(NSAnimationContext* context) {
-    context.duration = 0.18;
-    glass.animator.alphaValue = 1;
-  }];
-  [shape.window invalidateShadow];
-  return MakeBool(env, true);
+}
+
+napi_value SetControlGlass(napi_env env, napi_callback_info info) {
+  size_t argc = 2;
+  napi_value args[2];
+  uint32_t count = 0;
+  if (napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) != napi_ok || argc != 2 ||
+      napi_get_array_length(env, args[1], &count) != napi_ok || count > 4) return MakeBool(env, false);
+  NopinWindowShape* shape = ShapeFor(env, args[0]);
+  if (!shape) return MakeBool(env, false);
+  std::vector<NSRect> rects;
+  for (uint32_t i = 0; i < count; ++i) {
+    napi_value item;
+    double x, y, width, height;
+    if (napi_get_element(env, args[1], i, &item) != napi_ok ||
+        !ReadProperty(env, item, "x", &x) || !ReadProperty(env, item, "y", &y) ||
+        !ReadProperty(env, item, "width", &width) || !ReadProperty(env, item, "height", &height) ||
+        width != height || width <= 0 || width > 512) return MakeBool(env, false);
+    rects.push_back(NSMakeRect(x, y, width, height));
+  }
+  @try {
+    return MakeBool(env, [shape placeControls:rects]);
+  } @catch (NSException*) {
+    [shape clearControlGlass];
+    return MakeBool(env, false);
+  }
+}
+
+// setTabGlass(handle, target | null, animate). Positions are in window points.
+napi_value SetTabGlass(napi_env env, napi_callback_info info) {
+  size_t argc = 3;
+  napi_value args[3];
+  if (napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) != napi_ok || argc != 3)
+    return MakeBool(env, false);
+  NopinWindowShape* shape = ShapeFor(env, args[0]);
+  napi_valuetype type;
+  if (!shape || napi_typeof(env, args[1], &type) != napi_ok) return MakeBool(env, false);
+  if (type == napi_null) {
+    [shape clearTabGlass];
+    return MakeBool(env, true);
+  }
+  double x, y, width, height;
+  bool animate = false;
+  if (!ReadProperty(env, args[1], "x", &x) || !ReadProperty(env, args[1], "y", &y) ||
+      !ReadProperty(env, args[1], "width", &width) || !ReadProperty(env, args[1], "height", &height) ||
+      napi_get_value_bool(env, args[2], &animate) != napi_ok) return MakeBool(env, false);
+  @try {
+    return MakeBool(env, [shape showTabGlass:NSMakeRect(x, y, width, height) animate:animate]);
+  } @catch (NSException*) {
+    [shape clearTabGlass];
+    return MakeBool(env, false);
+  }
 }
 
 napi_value LiquidGlassAvailable(napi_env env, napi_callback_info) {
   return MakeBool(env, NSClassFromString(@"NSGlassEffectView") != nil);
+}
+
+// Return through Node's event loop even when AppKit is running a menu/sheet
+// tracking loop. No JS handles are accessed by an AppKit delegate.
+void DeliverPanelResult(napi_env env, napi_value callback, void*, void* raw) {
+  NSString* result = (__bridge_transfer NSString*)raw;
+  if (!env || !callback) return;
+  napi_value receiver, value;
+  napi_get_undefined(env, &receiver);
+  if (result) napi_create_string_utf8(env, result.UTF8String, NAPI_AUTO_LENGTH, &value);
+  else napi_get_null(env, &value);
+  napi_call_function(env, receiver, callback, 1, &value, nullptr);
+}
+
+napi_value TaskPanel(napi_env env, napi_callback_info info) {
+  size_t argc = 3;
+  napi_value args[3];
+  if (napi_get_cb_info(env, info, &argc, args, nullptr, nullptr) != napi_ok || !argc)
+    return MakeBool(env, false);
+  NSView* host = ShapeFor(env, args[0]).contentView;
+  if (!host) return MakeBool(env, false);
+  if (argc == 1) {
+    CloseSettings(host);
+    DismissTaskPanel(host);
+    return MakeBool(env, true);
+  }
+  NSDictionary* request = ReadRequest(env, args[1]);
+  if (!request) return MakeBool(env, false);
+  if (argc == 2) {
+    UpdateSettings(host, request);
+    return MakeBool(env, true);
+  }
+  napi_value name;
+  napi_create_string_utf8(env, "NopinTaskPanel", NAPI_AUTO_LENGTH, &name);
+  napi_threadsafe_function callback;
+  if (napi_create_threadsafe_function(env, args[2], nullptr, name, 0, 1, nullptr, nullptr, nullptr,
+                                      DeliverPanelResult, &callback) != napi_ok) return MakeBool(env, false);
+  void (^deliver)(NSString*, BOOL) = ^(NSString* result, BOOL finished) {
+    void* raw = (__bridge_retained void*)result;
+    if (napi_call_threadsafe_function(callback, raw, napi_tsfn_nonblocking) != napi_ok && raw)
+      CFRelease(raw);
+    if (finished) napi_release_threadsafe_function(callback, napi_tsfn_release);
+  };
+  if ([request[@"kind"] isEqual:@"settings"]) {
+    ShowSettings(host, request, ^(NSDictionary* event, BOOL finished) {
+      NSData* json = [NSJSONSerialization dataWithJSONObject:event options:0 error:nil];
+      deliver([[NSString alloc] initWithData:json encoding:NSUTF8StringEncoding], finished);
+    });
+  } else {
+    PresentTaskPanel(host, request, ^(NSString* result) { deliver(result, YES); });
+  }
+  return MakeBool(env, true);
 }
 
 napi_value Init(napi_env env, napi_value exports) {
@@ -513,7 +722,12 @@ napi_value Init(napi_env env, napi_value exports) {
     napi_callback callback;
   } exported[] = {{"applyMask", ApplyMask}, {"morphMask", MorphMask}, {"animateFrame", AnimateFrame},
                      {"setMaterial", SetMaterial},
-                     {"setLiquidGlass", SetLiquidGlass},
+                     {"setOrb", SetOrb},
+                     {"orbFeedback", OrbFeedback},
+                     {"setTabGlass", SetTabGlass},
+                     {"setToast", SetToast},
+                     {"setControlGlass", SetControlGlass},
+                     {"taskPanel", TaskPanel},
                      {"liquidGlassAvailable", LiquidGlassAvailable}};
   for (const Export& entry : exported) {
     napi_value fn;

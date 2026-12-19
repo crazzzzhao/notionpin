@@ -160,6 +160,14 @@ async function measure(label, collapse) {
     `${JSON.stringify(report, null, 2)}\n`
   )
   assert(result.nativeCollapsed === collapse, `${label}: wrong native state`)
+  if (process.platform === 'darwin' && !packagedBinary) {
+    const count = await main.evaluate('globalThis.inspectOrb()')
+    assert.equal(count, Number(collapse), `${label}: expected one native orb only while collapsed`)
+    const fallbackHidden = await renderer.evaluate(
+      "getComputedStyle(document.querySelector('.window-orb-art')).display === 'none'"
+    )
+    assert.equal(fallbackHidden, collapse, `${label}: native and web artwork disagree`)
+  }
   assert(result.contentRetained && !result.buttonDisabled, `${label}: content or controls lost`)
   assert(result.inert === collapse, `${label}: hidden content is still interactive`)
   assert(result.opacity === (collapse ? '0' : '1'), `${label}: incorrect final opacity`)
@@ -238,7 +246,38 @@ try {
   await renderer.send('Emulation.setEmulatedMedia', {
     features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }]
   })
+  if (process.platform === 'darwin' && !packagedBinary) {
+    const { installPanelDriver } = await import('./check-native-panels.mjs')
+    await installPanelDriver({ main, appRoot, profile })
+  }
   await measure('empty-collapse', true)
+  if (process.platform === 'darwin' && !packagedBinary) {
+    const state = () => renderer.evaluate('window.windowAPI.getWindowState()')
+    const before = await state()
+    assert(before.nativeOrb)
+    const mouse = (type, x, buttons) =>
+      renderer.send('Input.dispatchMouseEvent', {
+        type,
+        x,
+        y: 30,
+        button: 'left',
+        buttons,
+        clickCount: 1
+      })
+    await mouse('mouseMoved', 32, 0)
+    await mouse('mousePressed', 32, 1)
+    await mouse('mouseMoved', 20, 1)
+    await pause(100)
+    await mouse('mouseReleased', 20, 0)
+    await pause(250)
+    const dragged = await state()
+    assert(
+      dragged.isCollapsed && dragged.nativeOrb && dragged.bounds.x < before.bounds.x,
+      'Dragging the native orb must move it without expanding'
+    )
+    await renderer.evaluate(`window.windowAPI.moveBy(${before.bounds.x - dragged.bounds.x}, 0)`)
+    await pause(350)
+  }
   await measure('empty-expand', false)
 
   // Replace IPC handlers only in this disposable process, never in shipping code.
@@ -247,16 +286,21 @@ try {
     const {ipcMain} = process.mainModule.require('electron');
     const id='0123456789abcdef0123456789abcdef';
     const statuses=new Map();
+    const dates=new Map();
     const fixture=globalThis.nopinLayoutFixture={mode:'tasks',longText:false};
     const mapping={textPropertyId:'title',statusPropertyId:'status',timePropertyId:'due',boundDataSourceId:id};
     const handlers={
+      'settings:clear':()=>{fixture.cleared=true; return {success:true}},
       'settings:load':()=>fixture.mode==='unconfigured'
         ? {isTokenConfigured:false,databaseId:null,databaseUrl:null,dataSourceId:null,fieldMapping:null}
         : {isTokenConfigured:true,databaseId:id,databaseUrl:'https://www.notion.so/'+id,dataSourceId:id,fieldMapping:mapping},
       'notion:getSchema':()=>({success:true,dataSourceId:id,properties:[{id:'title',name:'Task',type:'title'},{id:'status',name:'Status',type:'status',options:[{id:'todo',name:fixture.longText?'Waiting for the final review and approval from the project team':'Not started',color:'red'},{id:'doing',name:'In progress',color:'blue'},{id:'done',name:'Done',color:'green'}]},{id:'due',name:'Due',type:'date'}]}),
       'notion:updateTask':(_event,{pageId,updates})=>{
+        fixture.lastUpdate=updates[0];
         const status=updates.find(update=>update.field==='status');
         if(status) statuses.set(pageId,status.value);
+        const due=updates.find(update=>update.field==='due');
+        if(due) dates.set(pageId,due.value);
         return {success:true};
       },
       'notion:queryTasks':()=>{
@@ -267,7 +311,7 @@ try {
         const tasks=fixture.mode==='empty'?[]:Array.from({length:500},(_,i)=>({id:'fixture-'+i,
           title:fixture.longText?'Synthetic task '+String(i+1).padStart(3,'0')+' — Review the complete project documentation and all proposed changes before approving the release':'Synthetic task '+String(i+1).padStart(3,'0'),
           status:fixture.longText?'Waiting for the final review and approval from the project team':statuses.get('fixture-'+i) ?? 'Not started',
-          due:fixture.longText?'2026-09-07':null,url:'https://www.notion.so/'+id,lastEditedTime:'2026-09-05T00:00:00.000Z'}));
+          due:fixture.longText?'2026-09-07':dates.get('fixture-'+i) ?? null,url:'https://www.notion.so/'+id,lastEditedTime:'2026-09-05T00:00:00.000Z'}));
         return {success:true,hasMore:false,totalFetched:tasks.length,tasks};
       }
     };
@@ -276,6 +320,85 @@ try {
   })()`)
   await renderer.send('Page.reload')
   await waitFor('document.body?.textContent?.includes("Synthetic task 500")')
+  if (process.platform === 'darwin' && !packagedBinary) {
+    const { checkNativePanels } = await import('./check-native-panels.mjs')
+    await checkNativePanels({ main, renderer, profile, waitFor })
+    await renderer.send('Page.reload')
+    await waitFor('document.body?.textContent?.includes("Synthetic task 500")')
+  }
+  // DOM geometry and keyboard tests also exercise the web fallback on macOS.
+  await main.evaluate(`(() => {
+    const { ipcMain } = process.mainModule.require('electron')
+    ipcMain.removeHandler('settings:openNative')
+    ipcMain.handle('settings:openNative', () => 'unavailable')
+    ipcMain.removeHandler('window:taskPanel')
+    ipcMain.handle('window:taskPanel', () => null)
+    ipcMain.removeHandler('window:setToast')
+    ipcMain.handle('window:setToast', () => false)
+    return true
+  })()`)
+  const nativeGlass = await renderer.evaluate(
+    'window.windowAPI.getWindowState().then(s=>s.liquidGlass)'
+  )
+  console.log('System Liquid Glass available:', nativeGlass)
+  if (nativeGlass || (process.platform === 'darwin' && !packagedBinary)) {
+    await waitFor('!!document.querySelector(".task-tabs [data-native-lens]")')
+    await renderer.evaluate(`document.querySelector('.task-tabs [aria-label="All"]').focus()`)
+    for (const [key, code, label] of [
+      ['ArrowLeft', 37, 'Done'],
+      ['ArrowRight', 39, 'All']
+    ]) {
+      for (const type of ['keyDown', 'keyUp']) {
+        await renderer.send('Input.dispatchKeyEvent', { type, key, windowsVirtualKeyCode: code })
+      }
+      await waitFor(
+        `document.activeElement.matches('.task-tabs [aria-label="${label}"][aria-selected="true"]')`
+      )
+    }
+    await pause(400)
+    const [start, end] = await renderer.evaluate(`['All', 'Done'].map(label => {
+      const rect = document.querySelector('.task-tabs [aria-label="'+label+'"]').getBoundingClientRect()
+      return {x: rect.left + rect.width/2, y: rect.top + rect.height/2}
+    })`)
+    await renderer.send('Input.dispatchMouseEvent', {
+      type: 'mousePressed',
+      ...start,
+      button: 'left',
+      buttons: 1,
+      clickCount: 1
+    })
+    await renderer.send('Input.dispatchMouseEvent', {
+      type: 'mouseMoved',
+      ...end,
+      button: 'left',
+      buttons: 1
+    })
+    await renderer.send('Input.dispatchMouseEvent', {
+      type: 'mouseReleased',
+      ...end,
+      button: 'left',
+      clickCount: 1
+    })
+    await pause(400)
+    assert(
+      await renderer.evaluate(
+        `!!document.querySelector('.task-tabs [aria-label="Done"][aria-selected="true"]')`
+      ),
+      'Failed to drag the native lens'
+    )
+    for (const label of ['Done', 'All', 'In progress']) {
+      await renderer.evaluate(
+        `document.querySelector('.task-tabs [aria-label="${label}"]').click()`
+      )
+      await pause(75)
+    }
+    await pause(450)
+    assert(
+      await renderer.evaluate(
+        `!!document.querySelector('.task-tabs [data-native-lens] [aria-label="In progress"][aria-selected="true"]')`
+      )
+    )
+  }
   await renderer.evaluate('document.querySelector(\'button[aria-label="Not started"]\').click()')
   await waitFor(
     'document.querySelector(\'button[aria-label="Not started"]\')?.getAttribute("aria-selected") === "true" && document.body?.textContent?.includes("Synthetic task 500")'

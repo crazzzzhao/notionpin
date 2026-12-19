@@ -1,13 +1,57 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import type { TaskPanelRequest } from '../shared/taskPanel'
+import type { Toast } from '../shared/toast'
+import { contextBridge, ipcRenderer, nativeImage } from 'electron'
+import { loadSymbols } from './symbols'
 import type { StatusFilterKey } from '../shared/statusFilters'
-import type { WindowTransitionOptions } from '../shared/windowState'
+import type { WindowBounds, WindowTransitionOptions } from '../shared/windowState'
 export type { StatusFilterKey } from '../shared/statusFilters'
+
+// macOS doesn't emit Electron's accent-color-changed event. Re-read the
+// system palette when returning from System Settings, including after sleep.
+if (process.platform === 'darwin') {
+  const syncControlColors = async (): Promise<void> => {
+    const root = document.documentElement
+    if (!root) return
+    root.toggleAttribute('data-inactive', !document.hasFocus())
+    const colors = await ipcRenderer.invoke('window:controlColors').catch(() => null)
+    if (!colors) return
+    const style = root.style
+    style.setProperty('--system-accent', colors.accent)
+    style.setProperty('--system-focus', colors.focus)
+    // Light accents (especially yellow) need dark button text.
+    const rgb = Number.parseInt(colors.accent.slice(1, 7), 16)
+    const luma = 0.299 * (rgb >> 16) + 0.587 * ((rgb >> 8) & 255) + 0.114 * (rgb & 255)
+    style.setProperty('--system-accent-label', luma > 150 ? 'black' : 'white')
+  }
+  document.addEventListener('DOMContentLoaded', syncControlColors, { once: true })
+  window.addEventListener('focus', syncControlColors)
+  window.addEventListener('blur', () =>
+    document.documentElement?.toggleAttribute('data-inactive', true)
+  )
+}
 
 // Window 控制 API
 const windowAPI = {
+  symbols:
+    process.platform === 'darwin'
+      ? loadSymbols((name, options) => nativeImage.createFromNamedImage(name, options))
+      : {},
+  openSettings: () => ipcRenderer.invoke('settings:openNative'),
+  setToast: (toast: Toast | null): Promise<boolean> => ipcRenderer.invoke('window:setToast', toast),
+  taskPanel: (request: TaskPanelRequest): Promise<string | null> =>
+    ipcRenderer.invoke('window:taskPanel', request),
+  setControlGlass: (rects: WindowBounds[]): Promise<boolean> =>
+    ipcRenderer.invoke('window:setControlGlass', rects),
+  setTabGlass: (rect: WindowBounds | null, animate: boolean): Promise<boolean> =>
+    ipcRenderer.invoke('window:setTabGlass', rect, animate),
   // Request an explicit state; content motion never gates the native resize.
-  setCollapsed: (collapsed: boolean, options?: WindowTransitionOptions): Promise<boolean> =>
-    ipcRenderer.invoke('window:setCollapsed', collapsed, options),
+  setCollapsed: async (collapsed: boolean, options?: WindowTransitionOptions): Promise<boolean> => {
+    const result = await ipcRenderer.invoke('window:setCollapsed', collapsed, options)
+    document.documentElement.toggleAttribute('data-native-orb', result.nativeOrb)
+    return result.isCollapsed
+  },
+  orbFeedback: (state: 'idle' | 'hover' | 'pressed'): Promise<boolean> =>
+    ipcRenderer.invoke('window:orbFeedback', state),
 
   // 获取窗口状态
   getWindowState: (): Promise<{
@@ -15,6 +59,7 @@ const windowAPI = {
     bounds: { x: number; y: number; width: number; height: number } | null
     expandedSize?: { width: number; height: number }
     liquidGlass?: boolean
+    nativeOrb?: boolean
   }> => ipcRenderer.invoke('window:getState'),
 
   // 拖动收起后的圆

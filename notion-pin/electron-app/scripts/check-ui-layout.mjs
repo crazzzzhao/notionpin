@@ -42,6 +42,7 @@ export async function checkUiLayout({ renderer, waitFor, directory }) {
     const external = box('.task-row button[title="Open in Notion"]');
     return {leftEdges:[header.left, rail.left, title.left, status.left],
       actionCenters:[(close.left+close.right)/2, (settings.left+settings.right)/2, (external.left+external.right)/2],
+      settingsInsets:{right:innerWidth-settings.right, bottom:innerHeight-settings.bottom},
       footerHeight:box('footer').height, statusHeight:status.height,
       horizontalOverflow:document.querySelector('.task-scroll').scrollWidth > innerWidth};
   })()`)
@@ -53,11 +54,84 @@ export async function checkUiLayout({ renderer, waitFor, directory }) {
     layout.actionCenters.every((center) => Math.abs(center - layout.actionCenters[0]) < 1),
     'Toolbar, task and footer icons differ'
   )
-  assert.equal(layout.footerHeight, 40)
+  assert.equal(layout.footerHeight, 48)
+  assert.deepEqual(layout.settingsInsets, { right: 14, bottom: 14 })
   assert.equal(layout.statusHeight, 24)
   assert(!layout.horizontalOverflow, 'Task list overflows horizontally')
 
+  const controls = await renderer.evaluate(`(async () => {
+    const native = (await window.windowAPI.getWindowState()).liquidGlass
+    const actions = [...document.querySelectorAll('[data-window-action]')]
+    return { native, installed: document.documentElement.hasAttribute('data-native-actions'),
+      circles: actions.filter(el => el.offsetWidth === el.offsetHeight && el.offsetWidth === 28 && getComputedStyle(el).borderRadius === '50%').length }
+  })()`)
+  assert.equal(controls.circles, 4)
+  if (controls.native) assert(controls.installed, 'Native control glass missing')
+  // Resolve currentColor and OKLCH through Chromium's sRGB canvas, including
+  // SF Symbol masks. Native focus, status colors and alerts are intentionally exempt.
+  const neutrals = await renderer.evaluate(`(() => {
+    const ctx=document.createElement('canvas').getContext('2d')
+    const read=(selector)=>{
+      ctx.fillStyle=getComputedStyle(document.querySelector(selector)).color
+      ctx.fillRect(0,0,1,1)
+      return [...ctx.getImageData(0,0,1,1).data].slice(0,3)
+    }
+    return {
+      inactive:read('.task-tabs [aria-selected="false"] [data-tab-icon] .app-icon'),
+      active:read('.task-tabs [aria-selected="true"] [data-tab-icon] .app-icon'),
+      title:read('.task-row .task-title'),
+      date:read('.task-row .task-due'),
+      sync:read('footer span'),
+      toolbar:read('header button[aria-label="Close"]')
+    }
+  })()`)
+  for (const [name, channels] of Object.entries(neutrals)) {
+    assert.equal(new Set(channels).size, 1, `Unexpected tint on ${name}: ${channels}`)
+  }
+  const dark = await renderer.evaluate(`matchMedia('(prefers-color-scheme: dark)').matches`)
+  assert(
+    dark ? neutrals.active[0] > neutrals.inactive[0] : neutrals.active[0] < neutrals.inactive[0]
+  )
+  assert.deepEqual(neutrals.date, neutrals.sync)
   await openFirstMenu()
+  if (process.platform === 'darwin') {
+    const icons = await renderer.evaluate(`[
+      'header [aria-label="Refresh"]', '.task-tabs [aria-label="All"]',
+      '.task-row .glass-status', '.status-menu [aria-checked="true"]', 'footer button'
+    ].map(selector => {
+      const icon = document.querySelector(selector)?.querySelector('[data-sf-symbol]')
+      if (!icon || getComputedStyle(icon).maskImage === 'none') return null
+      return [icon.dataset.sfSymbol, icon.offsetWidth, icon.offsetHeight]
+    })`)
+    assert.deepEqual(icons, [
+      ['arrow.clockwise', 16, 16],
+      ['square.grid.2x2', 16, 16],
+      ['chevron.down', 12, 12],
+      ['checkmark', 16, 16],
+      ['slider.horizontal.3', 16, 16]
+    ])
+    // Equal layout boxes can hide large differences in the visible strokes.
+    // Compare alpha coverage after fitting each native image into a square.
+    const [refresh, grid] = await renderer.evaluate(`Promise.all(
+      ['arrow.clockwise', 'square.grid.2x2'].map(async name => {
+        const image = new Image()
+        image.src = window.windowAPI.symbols[name]
+        await image.decode()
+        const canvas = document.createElement('canvas')
+        const side = canvas.width = canvas.height = Math.max(image.width, image.height)
+        const ctx = canvas.getContext('2d')
+        ctx.drawImage(image, 0, 0)
+        const pixels = ctx.getImageData(0, 0, side, side).data
+        let alpha = 0
+        for (let i = 3; i < pixels.length; i += 4) alpha += pixels[i]
+        return alpha / (255 * side * side)
+      })
+    )`)
+    assert(
+      Math.abs(refresh - grid) < 0.15 * Math.max(refresh, grid),
+      `Refresh and All icon coverage differs too much (${refresh} vs ${grid})`
+    )
+  }
   const popup = await renderer.evaluate(`(() => {
     const menu = document.querySelector('[role="menu"]'), style = getComputedStyle(menu);
     const box = menu.getBoundingClientRect();
@@ -72,12 +146,16 @@ export async function checkUiLayout({ renderer, waitFor, directory }) {
       options:menu.querySelectorAll('[role="menuitemradio"]').length,
       checked:menu.querySelectorAll('[aria-checked="true"]').length};
   })()`)
-  // The menu shares the date picker's glass panel; the fill must stay opaque (no alpha).
+  // The menu must blur content behind its translucent surface unless the OS
+  // requests a higher-contrast, solid material.
+  const solid = await renderer.evaluate(
+    `matchMedia('(prefers-reduced-transparency: reduce), (prefers-contrast: more)').matches`
+  )
   assert.equal(popup.background, popup.glass, 'Status menu does not use the glass panel fill')
-  assert(!/\/|rgba|transparent/.test(popup.background), 'Status menu fill is not opaque')
-  assert.equal(popup.radius, '10.4px', 'Status menu radius is not the 80% glass radius')
+  assert.equal(/\/|rgba/.test(popup.background), !solid, 'Unexpected glass transparency')
+  assert.equal(popup.radius, '14.4px', 'Status menu radius is not the 80% glass radius')
   assert.equal(popup.opacity, '1')
-  assert.equal(popup.blur, 'none')
+  assert.equal(popup.blur.includes('blur('), !solid)
   assert(popup.portaled && popup.focused, 'Menu is clipped by the list or has no keyboard focus')
   assert.equal(popup.left, popup.anchorLeft)
   assert.equal(popup.gap, 4)
@@ -167,7 +245,8 @@ export async function checkUiLayout({ renderer, waitFor, directory }) {
         if (${focusFields}) field.focus();
         const style=getComputedStyle(field);
         return {surface:Object.fromEntries(properties.map(property=>[property,style[property]])),
-          focusVisible:field.matches(':focus-visible')};
+          focusVisible:field.matches(':focus-visible'),
+          indicator:style.outlineStyle==='solid' && parseFloat(style.outlineWidth)>=2};
       });
     })()`)
   const settingsSizes = []
@@ -181,6 +260,32 @@ export async function checkUiLayout({ renderer, waitFor, directory }) {
     await renderer.evaluate(`document.querySelector('button[aria-label="Open settings"]').click()`)
     await waitFor(`!!document.querySelector('.settings-panel')`)
     await pause(250)
+    await renderer.evaluate('document.activeElement.blur()')
+    // Include intermediate paints (e.g. the schema loading state), not just the final layout.
+    const movement = await renderer.evaluate(`(async () => {
+      const panel = document.querySelector('.settings-panel');
+      const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+      const measure = () => [panel, ...panel.querySelectorAll('.settings-header, .settings-tabs, .settings-actions button')]
+        .map(el => {
+          const { x, y, width, height } = el.getBoundingClientRect();
+          return [x, y, width, height];
+        });
+      const initial = measure();
+      for (const tab of ['Field Mapping', 'Connection', 'Field Mapping', 'Connection']) {
+        panel.querySelector('button[aria-label="'+tab+'"]').click();
+        for (let i = 0; i < 6; i++) {
+          await frame();
+          const current = measure();
+          if (JSON.stringify(initial) !== JSON.stringify(current)) return {tab, initial, current};
+        }
+      }
+      return null;
+    })()`)
+    assert.equal(
+      movement,
+      null,
+      `Settings shifted at ${width}×${height}: ${JSON.stringify(movement)}`
+    )
     for (const tab of ['Connection', 'Field Mapping']) {
       await renderer.evaluate(
         `document.querySelector('.settings-panel button[aria-label="${tab}"]').click()`
@@ -212,7 +317,10 @@ export async function checkUiLayout({ renderer, waitFor, directory }) {
             return action.top>=box.top && action.bottom<=box.bottom && action.bottom<=innerHeight-16;
           }),
           labelled:fields.every(el => el.labels?.length>0),
-          pills:actions.every(el => parseFloat(getComputedStyle(el).borderRadius)>=18)};
+          pushButtons:actions.every(el => {
+            const style=getComputedStyle(el);
+            return el.offsetHeight>=24 && parseFloat(style.borderRadius)<el.offsetHeight/2;
+          })};
       })()`)
       if (width === 440 || height === 420) {
         await screenshot(`settings-${tab.toLowerCase().replace(' ', '-')}-${width}x${height}`)
@@ -225,8 +333,11 @@ export async function checkUiLayout({ renderer, waitFor, directory }) {
         settings.aligned && settings.fields40px && settings.disconnectAligned,
         `Settings edges/heights differ: ${JSON.stringify(settings)}`
       )
-      assert(settings.labelled && settings.pills, `Settings labels or pills regressed: ${tab}`)
-      if (height === 420) assert(settings.scrolls, 'Small-window form is not scrollable')
+      assert(
+        settings.labelled && settings.pushButtons,
+        `Settings labels or buttons regressed: ${tab}`
+      )
+      if (height === 420) assert(!settings.scrolls, 'Default form should fit the compact window')
       settings.fieldSurfaces = await readFieldSurfaces()
       const fieldCenter = await renderer.evaluate(`(() => {
         const field=document.querySelector('.settings-body input, .settings-body select');
@@ -242,9 +353,7 @@ export async function checkUiLayout({ renderer, waitFor, directory }) {
       await key('Tab', 9)
       settings.focusSurfaces = await readFieldSurfaces(true)
       assert(
-        settings.focusSurfaces.every(
-          (field) => field.focusVisible && field.surface.boxShadow !== 'none'
-        ),
+        settings.focusSurfaces.every((field) => field.focusVisible && field.indicator),
         `A field lost its visible keyboard focus: ${tab}`
       )
       await renderer.evaluate(`(() => {
@@ -271,13 +380,18 @@ export async function checkUiLayout({ renderer, waitFor, directory }) {
       }
     }
     assert(
-      entry.fieldSurfaces.every((field) => field.surface.backgroundColor === 'rgb(255, 255, 255)')
+      entry.fieldSurfaces.every(
+        (field) =>
+          field.surface.backgroundColor ===
+          (solid ? 'rgb(255, 255, 255)' : 'rgba(255, 255, 255, 0.6)')
+      )
     )
     assert(entry.fieldSurfaces.every((field) => field.surface.borderTopWidth === '1px'))
     assert(entry.fieldSurfaces.every((field) => field.surface.boxShadow === 'none'))
   }
   const report = {
     layout,
+    neutrals,
     popup,
     bottomPopup,
     keyboard: 'passed',

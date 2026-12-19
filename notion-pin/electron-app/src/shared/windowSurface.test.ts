@@ -23,7 +23,11 @@ describe('single-owner macOS window surface', () => {
     expect(css).not.toContain('mask-box-image')
     const addon = readFileSync(join(sourceRoot, '../native/window-shape/window_shape.mm'), 'utf8')
     expect(addon).toContain('effectView.maskImage = mask')
-    expect(addon).toContain('contentView.layer.mask = self.contentMask')
+    // Sheet dimming is a sibling of the web content. Clip their shared frame
+    // and release that clip for the collapsed artwork.
+    expect(addon).toContain('frame = contentView.superview.layer')
+    expect(addon).toContain('self.clipLayer.mask = self.contentMask')
+    expect(addon).toContain('self.clipLayer.mask = nil')
   })
 
   it('keeps collapsed content mounted but inaccessible, with a short opacity-only transition', () => {

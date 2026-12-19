@@ -1,141 +1,64 @@
 # Nopin
 
-<img src="notion-pin/electron-app/build/icon.png" alt="Nopin logo" width="128" height="128" />
+<img src="notion-pin/electron-app/build/icon.png" alt="Nopin" width="96" height="96" />
 
-[English](#english) | [中文](#中文)
-
-Keep your Notion tasks within reach. Nopin is a free, open-source macOS app that lets you view and edit tasks in a small, always-on-top window.
-
-> Nopin is an independent open-source project and is not affiliated with or endorsed by Notion Labs, Inc.
-
-## English
-
-### Features
-
-- Always-on-top, collapsible task window
-- Notion database connection with explicit field mapping
-- Task filtering by status
-- Inline title, status, and due-date editing
-- Local token storage through the operating system's secure storage
-- Refresh tasks or open their pages in Notion from the window
-
-### Download
-
-Open the repository's [Releases](https://github.com/crazzzzhao/notionpin/releases) page and download the DMG for your Mac:
-
-- `mac-arm64`: Apple Silicon Macs (M-series chips)
-- `mac-x64`: Intel Macs
-
-Both builds require macOS 13 Ventura or newer. You do not need Node.js or development tools to use the app.
-
-> These downloads have no Apple Developer ID signature and have not been notarized by Apple. macOS may block the first launch.
-
-#### First launch on macOS
-
-Only continue if you trust this repository and the downloaded file.
-
-1. Open the DMG and drag `Nopin.app` into **Applications**.
-2. Open Nopin from **Applications** once. If macOS blocks it because the developer cannot be verified or Apple cannot check it, dismiss the alert.
-3. Go to **System Settings → Privacy & Security**, scroll to **Security**, and find the blocked Nopin entry. Choose **Open Anyway** (the label can vary by macOS version).
-4. Confirm **Open** and authenticate if prompted.
-
-If the approval option is missing, try opening Nopin again. On a managed Mac, contact your administrator. See [Apple's official opening instructions](https://support.apple.com/guide/mac-help/mh40617/mac).
-
-If the alert says the app **is damaged** or **will damage your computer**, do not assume it is an unsigned-app warning. Stop and [report the exact message](https://github.com/crazzzzhao/notionpin/issues), without including your Notion token. See [Apple's explanation of security alerts](https://support.apple.com/en-us/102445).
-
-The release includes `SHA256SUMS.txt` to check that a download matches the published file; a matching checksum is not an Apple signature or notarization.
-
-### Connect a Notion database
-
-1. Create a Notion internal integration and copy its token.
-2. Share the target database with that integration.
-3. Open Nopin settings and enter the integration token and database URL.
-4. Select the database properties used for task title, status, and due date.
-
-The integration needs read access to display tasks and update access to edit them. Use a dedicated integration with access only to the database you intend to expose.
-
-### Privacy and security
-
-- Your token is encrypted locally using macOS secure storage. It is not bundled with the app or included in the repository.
-- Requests go directly to the Notion API, without a Nopin account or intermediary server.
-- The application contains no analytics or telemetry.
-- Do not include tokens in screenshots, issues, or shared configuration files.
-
-### Usage notes
-
-- macOS 13 Ventura or newer only
-- Unsigned and not notarized; macOS may block the first launch, and manual approval is not guaranteed to resolve every launch error
-- macOS may request Keychain access again after an update because these builds have no Developer ID identity
-- Each refresh loads at most 500 tasks; due dates are edited as calendar dates without a time
-- New versions are available through GitHub Releases; there is no built-in automatic updater
-
-For setup and build commands, see the [development guide](notion-pin/electron-app/README.md).
+[下载最新版本](https://github.com/crazzzzhao/notionpin/releases/latest) · [中文](#中文) · [English](#english) · [Development](notion-pin/electron-app/README.md)
 
 ## 中文
 
-Nopin 是一款免费、开源的 macOS Notion 任务应用。将任务放在始终置顶的小窗口中，工作时随时查看，也能直接修改任务，无需来回切换页面。
+把 Notion 任务固定在 Mac 桌面上。按状态筛选，直接修改标题、状态和日期，暂时不用时收成一个悬浮球。修改会写回 Notion。
 
-### 功能
+### 安装
 
-- 置顶、可展开/收起的任务窗口
-- Notion 数据库连接与字段映射
-- 按状态筛选任务
-- 直接编辑标题、状态和截止日期
-- 使用 macOS 安全存储保存 token
-- 在窗口中刷新任务，或打开任务对应的 Notion 页面
+1. 在苹果菜单  → **关于本机** 查看芯片或处理器。从 [Releases](https://github.com/crazzzzhao/notionpin/releases/latest) 的 **Assets** 下载对应的 DMG。
+2. 打开 DMG，把 **Nopin** 拖到「应用程序」，再从那里打开。升级时先退出旧版。无需下载源码或安装 Node.js。
 
-### 下载与安装
+| 关于本机 | 下载文件名后缀 |
+| --- | --- |
+| Apple M 系列芯片 | `-mac-arm64.dmg` |
+| Intel 处理器 | `-mac-x64.dmg` |
 
-前往 [GitHub Releases](https://github.com/crazzzzhao/notionpin/releases) 下载对应版本：
+两个版本功能相同，均需 **macOS 13 或更高版本**。macOS 26 起，支持的控件使用系统液态玻璃。macOS 13–15 使用系统毛玻璃，菜单、按钮和开关的外观随系统变化。
 
-- `mac-arm64`：Apple Silicon（M 系列芯片）
-- `mac-x64`：Intel Mac
-
-两个版本都需要 macOS 13 Ventura 或更高版本。使用安装包不需要安装 Node.js 或其他开发工具。
-
-> 当前安装包没有 Apple Developer ID 签名，也未经过 Apple 公证，首次打开可能被 macOS 拦截。
-
-#### 首次打开
-
-仅在你信任本仓库和下载文件的前提下继续。
-
-1. 打开 DMG，将 `Nopin.app` 拖入“**应用程序**”。
-2. 从“应用程序”尝试打开 Nopin 一次。如果出现“无法验证开发者”或“Apple 无法检查此 App”的提示，先关闭提示框。
-3. 前往“**系统设置 → 隐私与安全性**”，向下找到“安全性”中的 Nopin 拦截记录，选择“**仍要打开**”（部分系统会先显示“打开”）。
-4. 按提示再次确认打开；需要时使用 Mac 登录密码或系统要求的方式验证。
-
-如果没有看到放行选项，重新尝试打开 Nopin 一次。公司或学校管理的 Mac 请联系管理员。参见 [Apple 官方打开说明](https://support.apple.com/zh-cn/guide/mac-help/mh40617/mac)。
-
-如果提示“**应用已损坏**”或“**将损坏你的电脑**”，不要将它直接当成未签名提示。请停止打开，并[反馈完整错误信息](https://github.com/crazzzzhao/notionpin/issues)，不要附上 Notion token。不同提示的含义见 [Apple 官方安全说明](https://support.apple.com/zh-cn/102445)。
-
-Release 附带 `SHA256SUMS.txt`，用于确认下载文件与发布文件一致；校验和不能代替 Apple 签名或公证。
+**首次打开**　本项目没有 Apple Developer ID 签名，也未经过 Apple 公证。如果系统提示无法验证开发者，请先核实下载来源。只有在确认信任文件后，才按 [Apple 官方指南](https://support.apple.com/zh-cn/guide/mac-help/mh40617/mac)前往「系统设置 → 隐私与安全性」找到 Nopin，选择「仍要打开」。如果提示应用已损坏或将损害电脑，请停止打开。
 
 ### 连接 Notion
 
-1. 创建 Notion Internal Integration 并复制 token。
-2. 将目标数据库共享给该 Integration。
-3. 在 Nopin 设置中填入 token 和数据库链接。
-4. 选择任务标题、状态和截止日期对应的 Notion 字段。
+1. **创建连接**　在 [Notion 开发者门户](https://app.notion.com/developers/connections) 切换到数据库所在的工作区，选择 **Developer connections → New connection**。命名为 Nopin，认证方式选 **API token**。如果没有创建权限，请联系工作区所有者。
+2. **获取 Token**　在 **Configuration** 中允许 **Read content**，需要编辑任务时再允许 **Update content**。复制此连接的 API token。
+3. **授权数据库**　在 **Content access → Edit access** 中勾选任务数据库并保存。也可以在原始数据库右上角的 **••• → Add connections** 中添加 Nopin。打开这个数据库，复制链接。
+4. **验证连接**　在 Nopin 点右下角设置，进入 **Connection**。把 Token 和数据库链接分别粘贴到 **Notion Token** 和 **Database URL**，点击 **Save & Verify**。
+5. **选择字段**　在 **Field Mapping** 中将 **Task title** 对应到标题或文本列，**Status** 对应到状态列，**Date** 对应到日期列。点击 **Save Mapping**。
 
-查看任务需要读取权限，编辑任务需要更新权限。建议为 Nopin 创建专用 Integration，只授予它所需的数据库访问权限。
+**找不到数据库？** 检查连接的工作区和数据库授权，确认复制的是原始数据库链接。**状态列表为空？** 确认列类型为「状态」，「单选」列不会出现。[Notion 连接指南](https://developers.notion.com/guides/connections-and-tokens/internal-connections)
 
-### 隐私与安全
+Token 通过 macOS 安全存储在本机加密保存。Nopin 直接请求 Notion API。请勿把 Token 放进截图、Issue 或共享文件。每次刷新最多读取 500 条任务，日期编辑不含时分。请从 GitHub 手动更新。
 
-- Token 使用 macOS 安全存储在本机加密保存，不会随安装包或仓库发布。
-- 应用直接连接 Notion API，不需要 Nopin 账号，也不经过中间服务器。
-- 应用不包含分析或遥测。
-- 请勿在截图、Issue 或共享的配置文件中包含 token。
+## English
 
-### 使用说明
+Keep a small Notion task window on top of your Mac desktop. Filter by status, edit titles, statuses and dates, or collapse the window into a floating icon. Edits sync back to Notion.
 
-- 目前仅支持 macOS 13 Ventura 或更高版本。
-- 未签名、未公证，首次启动可能被拦截；手动允许不能保证解决所有启动错误。
-- 因为没有 Developer ID 身份，更新后 macOS 可能再次询问钥匙串访问权限。
-- 每次刷新最多读取 500 条任务；截止日期仅按日期编辑，不包含具体时间。
-- 暂无自动更新，新版本需要从 GitHub Releases 下载。
+### Install
 
-需要运行源码或构建安装包，请参阅[开发说明](notion-pin/electron-app/README.md)。
+1. Check **Apple menu → About This Mac**. In [Releases → Assets](https://github.com/crazzzzhao/notionpin/releases/latest), choose `-mac-arm64.dmg` for an Apple M-series chip or `-mac-x64.dmg` for Intel.
+2. Quit any older copy. Open the DMG, drag **Nopin** into **Applications**, then launch it there. You can skip the source archives and Node.js.
 
-## License
+Both builds have the same features and require **macOS 13 or later**. Supported controls use Liquid Glass on macOS 26 and later. macOS 13–15 use frosted materials. Menus, switches and buttons follow the installed system.
 
-[MIT](LICENSE)
+#### First launch on macOS
+
+These builds lack an Apple Developer ID signature and Apple notarization. If macOS cannot verify the developer, check the source first. Only if you trust the file, follow [Apple’s instructions](https://support.apple.com/guide/mac-help/mh40617/mac) to find Nopin in **System Settings → Privacy & Security** and choose **Open Anyway**. Stop if macOS reports damage or malware.
+
+### Connect Notion
+
+1. Switch to the database’s workspace in the [Notion developer portal](https://app.notion.com/developers/connections). Under **Developer connections → New connection**, name it Nopin and select **API token**. Ask a workspace owner if you lack permission.
+2. In **Configuration**, enable **Read content** and, for edits, **Update content**. Copy the connection’s API token.
+3. Under **Content access → Edit access**, select your task database and save. Alternatively, open the original database and choose **••• → Add connections → Nopin**. Copy the database link.
+4. In Nopin, open Settings at the bottom right. In **Connection**, paste the token into **Notion Token** and the link into **Database URL**. Click **Save & Verify**.
+5. In **Field Mapping**, match **Task title** to a Title or Text property, **Status** to a Status property and **Date** to a Date property. Click **Save Mapping**.
+
+If the database is missing, check the workspace, access and original database link. If Status has no options, check the property type. Select properties are excluded. [Notion connection guide](https://developers.notion.com/guides/connections-and-tokens/internal-connections)
+
+Nopin encrypts your token locally using macOS secure storage and contacts the Notion API directly. Keep tokens out of screenshots, issues and shared files. Each refresh loads up to 500 tasks. Date edits omit the time. Get updates manually from GitHub.
+
+Nopin is an independent open-source project with no affiliation with Notion Labs, Inc. · [MIT license](LICENSE)
